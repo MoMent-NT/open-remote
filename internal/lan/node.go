@@ -556,13 +556,14 @@ func (n *node) dial(address string, routed bool, fn func(*wire) error) error {
 
 type wire struct {
 	*tls.Conn
-	share     *oneTimeShare
-	temporary bool
-	blindCtx  context.Context
-	site      *blindsignal.Site
-	writeMu   sync.Mutex
-	scan      *bufio.Scanner
-	pin       string
+	share      *oneTimeShare
+	sharePerms *SharePermissions
+	temporary  bool
+	blindCtx   context.Context
+	site       *blindsignal.Site
+	writeMu    sync.Mutex
+	scan       *bufio.Scanner
+	pin        string
 }
 
 func (w *wire) read(dst any) error {
@@ -884,6 +885,15 @@ func (n *node) confirm(w *wire, self, d Device, incoming, masked bool) error {
 	prompt := event{"kind": "confirm", "id": id, "device": d, "code": code, "incoming": incoming}
 	if w.temporary {
 		prompt["temporary"] = true
+		if incoming && w.sharePerms == nil {
+			n.mu.Lock()
+			p := n.blind.sharePerms
+			n.mu.Unlock()
+			w.sharePerms = &p
+		}
+		if w.sharePerms != nil {
+			prompt["permissions"] = *w.sharePerms
+		}
 	}
 	n.emit(prompt)
 	// A peer may decline while the local confirmation UI is still open.
@@ -922,10 +932,8 @@ func (n *node) confirm(w *wire, self, d Device, incoming, masked bool) error {
 		}
 	}
 	perms := defaultSharePermissions()
-	if w.temporary && incoming {
-		n.mu.Lock()
-		perms = n.blind.sharePerms
-		n.mu.Unlock()
+	if w.temporary && w.sharePerms != nil {
+		perms = *w.sharePerms
 	}
 	if masked && incoming {
 		reply := hello{Kind: "name", Device: n.self}
@@ -1078,12 +1086,13 @@ func run(parent context.Context, in io.Reader, out io.Writer, allowHost bool) er
 			n.visible = cmd.Visible
 			n.mu.Unlock()
 			if !cmd.Visible {
-				n.blindInviteShow(false)
+				n.showBlindCode(false, false)
+				n.showBlindCode(false, true)
 			}
 		case "blind-config":
 			n.configureBlind(cmd.BlindOrigin)
 		case "blind-invite":
-			n.showBlindCode(cmd.Allow, cmd.Temporary)
+			n.showBlindCode(cmd.Allow, cmd.Temporary, cmd.BlindOrigin)
 		case "blind-share-permissions":
 			if cmd.SharePermissions != nil {
 				n.mu.Lock()

@@ -108,7 +108,10 @@ extension AppStateDevices on AppState {
   /// Deleting this device signs out here. Throws [ORClientFailure].
   Future<void> removeDevice(MockDevice device) async {
     if (lanOnly(device.id)) {
-      forgetLan(device.id);
+      final result = await forgetLan(device.id);
+      if (!result.localSaved) {
+        throw const ORClientFailure('save_failed');
+      }
       return;
     }
     if (!connected) return;

@@ -7,22 +7,67 @@ part of '../openremote_client.dart';
 
 const controlProtocolVersion = 1;
 final _softwareVersion = RegExp(
-  r'^(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})$',
+  r'^(?:MF)?(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?$',
 );
+final _digitsOnly = RegExp(r'^[0-9]+$');
+
+bool _isValidSoftwareVersion(String? value) =>
+    value != null && value.length <= 32 && _softwareVersion.hasMatch(value);
+
+({bool mf, int major, int minor, int patch, String prerelease})?
+_parseSoftwareVersion(String? raw) {
+  if (!_isValidSoftwareVersion(raw)) return null;
+  final text = raw!;
+  final mf = text.startsWith('MF');
+  final stripped = mf ? text.substring(2) : text;
+  final dash = stripped.indexOf('-');
+  final core = dash == -1 ? stripped : stripped.substring(0, dash);
+  final prerelease = dash == -1 ? '' : stripped.substring(dash + 1);
+  final parts = core.split('.');
+  if (parts.length != 3) return null;
+  return (
+    mf: mf,
+    major: int.parse(parts[0]),
+    minor: int.parse(parts[1]),
+    patch: int.parse(parts[2]),
+    prerelease: prerelease,
+  );
+}
+
+int _comparePrerelease(String a, String b) {
+  if (a == b) return 0;
+  if (a.isEmpty) return 1;
+  if (b.isEmpty) return -1;
+  final ap = a.split('.');
+  final bp = b.split('.');
+  final limit = ap.length < bp.length ? ap.length : bp.length;
+  for (var i = 0; i < limit; i++) {
+    final left = ap[i];
+    final right = bp[i];
+    if (left == right) continue;
+    final leftNum = _digitsOnly.hasMatch(left);
+    final rightNum = _digitsOnly.hasMatch(right);
+    if (leftNum && rightNum) {
+      if (left.length != right.length) return left.length.compareTo(right.length);
+      return left.compareTo(right);
+    }
+    if (leftNum) return -1;
+    if (rightNum) return 1;
+    return left.compareTo(right);
+  }
+  return ap.length.compareTo(bp.length);
+}
 
 bool appVersionBelow(String? current, String? minimum) {
-  if (current == null ||
-      minimum == null ||
-      !_softwareVersion.hasMatch(current) ||
-      !_softwareVersion.hasMatch(minimum)) {
+  final left = _parseSoftwareVersion(current);
+  final right = _parseSoftwareVersion(minimum);
+  if (left == null || right == null || left.mf != right.mf) {
     return false;
   }
-  final left = current.split('.').map(int.parse).toList();
-  final right = minimum.split('.').map(int.parse).toList();
-  for (var i = 0; i < left.length; i++) {
-    if (left[i] != right[i]) return left[i] < right[i];
-  }
-  return false;
+  if (left.major != right.major) return left.major < right.major;
+  if (left.minor != right.minor) return left.minor < right.minor;
+  if (left.patch != right.patch) return left.patch < right.patch;
+  return _comparePrerelease(left.prerelease, right.prerelease) < 0;
 }
 
 class DeviceSoftware {
@@ -41,7 +86,7 @@ class DeviceSoftware {
 
   static DeviceSoftware? fromJson(Map value) {
     final version = value['appVersion'];
-    if (version is! String || !_softwareVersion.hasMatch(version)) return null;
+    if (version is! String || !_isValidSoftwareVersion(version)) return null;
     final build = value['appBuild'];
     return DeviceSoftware(
       version: version,

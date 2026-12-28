@@ -70,7 +70,7 @@ func serverBuildVersion() string {
 }
 
 var (
-	appVersionPattern     = regexp.MustCompile("^(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})$")
+	appVersionPattern     = regexp.MustCompile("^(?:MF)?(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})(?:-[0-9A-Za-z]+(?:\\.[0-9A-Za-z]+)*)?$")
 	appBuildPattern       = regexp.MustCompile("^[A-Za-z0-9._-]{1,32}$")
 	errControllerVersion  = errors.New("主控端版本过低，请更新后重试")
 	errHostVersion        = errors.New("被控端版本过低，请更新后重试")
@@ -79,7 +79,95 @@ var (
 	errHostUpdating       = errors.New("被控端正在更新")
 )
 
-func validAppVersion(version string) bool { return appVersionPattern.MatchString(version) }
+func validAppVersion(version string) bool {
+	return len(version) <= 32 && appVersionPattern.MatchString(version)
+}
+
+type parsedAppVersion struct {
+	mf         bool
+	major      int
+	minor      int
+	patch      int
+	prerelease string
+}
+
+func parseAppVersion(version string) (parsedAppVersion, bool) {
+	if !validAppVersion(version) {
+		return parsedAppVersion{}, false
+	}
+	mf := strings.HasPrefix(version, "MF")
+	raw := version
+	if mf {
+		raw = version[2:]
+	}
+	core, pre, _ := strings.Cut(raw, "-")
+	parts := strings.Split(core, ".")
+	if len(parts) != 3 {
+		return parsedAppVersion{}, false
+	}
+	major, err1 := strconv.Atoi(parts[0])
+	minor, err2 := strconv.Atoi(parts[1])
+	patch, err3 := strconv.Atoi(parts[2])
+	if err1 != nil || err2 != nil || err3 != nil {
+		return parsedAppVersion{}, false
+	}
+	return parsedAppVersion{mf: mf, major: major, minor: minor, patch: patch, prerelease: pre}, true
+}
+
+func isDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func comparePrerelease(a, b string) int {
+	if a == b {
+		return 0
+	}
+	if a == "" {
+		return 1
+	}
+	if b == "" {
+		return -1
+	}
+	ap := strings.Split(a, ".")
+	bp := strings.Split(b, ".")
+	for i := 0; i < len(ap) && i < len(bp); i++ {
+		if ap[i] == bp[i] {
+			continue
+		}
+		aNum, bNum := isDigits(ap[i]), isDigits(bp[i])
+		switch {
+		case aNum && bNum:
+			if len(ap[i]) != len(bp[i]) {
+				if len(ap[i]) < len(bp[i]) {
+					return -1
+				}
+				return 1
+			}
+			return strings.Compare(ap[i], bp[i])
+		case aNum:
+			return -1
+		case bNum:
+			return 1
+		default:
+			return strings.Compare(ap[i], bp[i])
+		}
+	}
+	if len(ap) < len(bp) {
+		return -1
+	}
+	if len(ap) > len(bp) {
+		return 1
+	}
+	return 0
+}
 
 func compatibilityErrorCode(err error) string {
 	switch err {
@@ -98,20 +186,23 @@ func compatibilityErrorCode(err error) string {
 	}
 }
 
-// Unknown legacy versions are not evidence of incompatibility.
+// Unknown legacy versions and cross-channel comparisons are not evidence of incompatibility.
 func versionBelow(version, minimum string) bool {
-	if !validAppVersion(version) || !validAppVersion(minimum) {
+	left, okA := parseAppVersion(version)
+	right, okB := parseAppVersion(minimum)
+	if !okA || !okB || left.mf != right.mf {
 		return false
 	}
-	parts := strings.Split(minimum, ".")
-	for i, part := range strings.Split(version, ".") {
-		a, _ := strconv.Atoi(part)
-		b, _ := strconv.Atoi(parts[i])
-		if a != b {
-			return a < b
-		}
+	if left.major != right.major {
+		return left.major < right.major
 	}
-	return false
+	if left.minor != right.minor {
+		return left.minor < right.minor
+	}
+	if left.patch != right.patch {
+		return left.patch < right.patch
+	}
+	return comparePrerelease(left.prerelease, right.prerelease) < 0
 }
 
 func normalizeDeviceVersion(device Device, authenticatedReporter bool) Device {

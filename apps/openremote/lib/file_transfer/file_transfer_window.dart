@@ -62,7 +62,10 @@ final _fileTabs = <String, _FileTab>{};
 final _openingWindows = <String>{};
 
 String _targetKey(RemoteTarget target) =>
-    '${target.server}/${target.isAssist ? 'assist:${target.assistTarget}' : target.target}';
+    '${target.server}/${target.temporary ? 'share:${target.target}:${target.token}' : target.isAssist ? 'assist:${target.assistTarget}' : target.target}';
+
+@visibleForTesting
+String fileTransferTargetKey(RemoteTarget target) => _targetKey(target);
 
 Future<void> openFileTransfer(
   BuildContext context, {

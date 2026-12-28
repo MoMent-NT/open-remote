@@ -409,7 +409,10 @@ class ReleaseUpdates extends ChangeNotifier {
   bool get isLinux => !kIsWeb && _platform == TargetPlatform.linux;
   bool get canDownload => _packageName != null;
   bool get supported => canDownload || isIOS || isLinux;
-  bool get supportsRemoteInstall => canDownload && !isAndroid && !isLinux;
+  bool get isManualDownloadChannel =>
+      isManualDownloadChannelVersion(installedBuild?.version ?? appVersion);
+  bool get supportsRemoteInstall =>
+      canDownload && !isAndroid && !isLinux && !isManualDownloadChannel;
   bool get previousInstallFailed =>
       (canDownload || isLinux) && _installer.previousInstallFailed;
   Future<PackageInfo> readInstalledBuild() async =>

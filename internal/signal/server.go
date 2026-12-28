@@ -795,7 +795,7 @@ func (b *broker) pair(ctx context.Context, host *peer, request joinRequest) {
 		return
 	}
 	b.logger().Info("session_approved", "ev", "session_approved", "sessionKind", sessionKind(request), "mode", approval.Mode, "relayPolicy", relayMode, "relayOnly", relayForced, "waitMs", time.Since(requested).Milliseconds())
-	approved := Message{Kind: "accepted", ICERestart: request.restart && approval.ICERestart && (approval.Mode == ModeControl || approval.Mode == ModeView), Mode: approval.Mode, Profile: request.profile, RelayOnly: relayForced, Audio: approval.Audio, Clipboard: approval.Clipboard, Files: approval.Files}
+	approved := Message{Kind: "accepted", ICERestart: request.restart && approval.ICERestart && (approval.Mode == ModeControl || approval.Mode == ModeView), Mode: approval.Mode, Profile: request.profile, RelayOnly: relayForced, Audio: approval.Audio, Clipboard: approval.Clipboard, Files: approval.Files, Microphone: approval.Mode == ModeControl && approval.Microphone, Gamepad: approval.Mode == ModeControl && approval.Gamepad}
 	approved.Trickle = request.trickle && approval.Trickle && request.account && !request.assist && approved.ICERestart
 	request.handoff = request.handoff && approval.Handoff
 	ticket, attach, unregister := b.enableHandoff(request, approved)

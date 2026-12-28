@@ -324,7 +324,13 @@ class _ShortcutKeys extends StatelessWidget {
       ('↓', 'ArrowDown', false),
       ('→', 'ArrowRight', false),
     ];
-    return ORSessionGlass(
+    return DecoratedBox(
+      decoration: const BoxDecoration(
+        color: Color(0xE6141518),
+        border: Border(
+          top: BorderSide(color: Color(0x24FFFFFF), width: 0.5),
+        ),
+      ),
       child: SizedBox(
         height: height,
         child: ListView.separated(

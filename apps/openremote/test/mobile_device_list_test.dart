@@ -455,7 +455,7 @@ void main() {
     final decision = lan.confirm!(peer, '123456', false);
     await _pumpLanSheet(tester);
     expect(find.text('123 456'), findsOneWidget);
-    expect(find.textContaining('禁止文件传输'), findsOneWidget);
+    expect(find.textContaining('由被控端选择'), findsOneWidget);
     expect(find.textContaining('无人值守'), findsOneWidget);
     expect(find.text('一致，配对'), findsNothing);
     await tester.tap(find.text('一致，允许一次远控'));

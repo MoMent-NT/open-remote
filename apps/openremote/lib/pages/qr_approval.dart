@@ -11,6 +11,7 @@ import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:openremote_client/openremote_client.dart';
 import 'package:openremote_ui/openremote_ui.dart';
 
+import '../blind_pairing.dart' show BlindInvite;
 import '../qr_pairing.dart';
 import '../state.dart';
 import '../strings.dart';
@@ -59,14 +60,17 @@ class _QrApprovalPageState extends State<QrApprovalPage> {
     final s = S.of(context);
     final g = AppScope.of(context);
     final uri = Uri.tryParse(raw);
+    final blindInvite = BlindInvite.parse(raw);
     if (uri != null && uri.scheme == 'openremote' &&
-        (uri.host == 'share' || uri.host == 'blind') ||
-        RegExp(r'^[0-9]{9}$').hasMatch(raw)) {
+            (uri.host == 'share' || uri.host == 'blind') ||
+        (blindInvite != null && blindInvite.temporary)) {
       if (!g.supportsLan || !g.lan.ready) {
         setState(() => _error = s.blindUnavailable);
         return;
       }
-      if (!g.lan.blindEnabled) {
+      final isTemporary =
+          blindInvite?.temporary == true || uri?.host == 'share';
+      if (!isTemporary && !g.lan.blindEnabled) {
         final ok = await g.lan.setBlindEnabled(true);
         if (!mounted) return;
         if (!ok) {
@@ -77,7 +81,7 @@ class _QrApprovalPageState extends State<QrApprovalPage> {
       if (g.lan.blindInviting && g.lan.question == null) {
         g.lan.showBlindInvite(false);
       }
-      if (!g.lan.pairBlind(raw)) {
+      if (!g.lan.pairBlind(raw, temporary: isTemporary)) {
         setState(() => _error = !g.lan.ready ? s.blindUnavailable : s.blindInvalid);
         return;
       }

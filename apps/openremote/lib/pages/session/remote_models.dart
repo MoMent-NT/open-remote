@@ -6,6 +6,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:openremote_client/openremote_client.dart';
 
+import '../../blind_pairing.dart' show BlindSharePermissions;
 import '../../strings.dart';
 import 'color_diagnostics.dart';
 
@@ -249,6 +250,7 @@ class RemoteTarget {
     this.resolveServer,
     this.temporary = false,
     this.allowFiles = false,
+    this.sharePermissions,
     required this.token,
     required this.source,
     this.target = '',
@@ -268,6 +270,7 @@ class RemoteTarget {
   final String Function()? resolveServer;
   final bool temporary;
   final bool allowFiles;
+  final BlindSharePermissions? sharePermissions;
   final String token;
 
   /// Latest server origin for reconnects (follows LAN bridge origin rebinds
@@ -330,6 +333,9 @@ class RemoteTarget {
       platform: a['remotePlatform'] as String?,
       unlockOwner: a['unlockOwner'] as String?,
       allowFiles: a['allowFiles'] == true,
+      sharePermissions: a['sharePermissions'] is Map
+          ? BlindSharePermissions.fromJson(a['sharePermissions'])
+          : null,
     );
   }
 
@@ -348,6 +354,7 @@ class RemoteTarget {
     unlockOwner: unlockOwner,
     temporary: temporary,
     allowFiles: allowFiles,
+    sharePermissions: sharePermissions,
   );
 
   RemoteTarget withVerificationCode(String code, {required bool save}) =>
@@ -366,6 +373,7 @@ class RemoteTarget {
         unlockOwner: unlockOwner,
         temporary: temporary,
         allowFiles: allowFiles,
+        sharePermissions: sharePermissions,
       );
 
   Map<String, Object> toArguments() => {
@@ -382,6 +390,7 @@ class RemoteTarget {
     'remoteMode': mode,
     if (relayOnly) 'relayOnly': true,
     if (allowFiles) 'allowFiles': true,
+    if (sharePermissions case final perms?) 'sharePermissions': perms.toJson(),
     'remotePlatform': ?platform,
     'unlockOwner': ?unlockOwner,
     if (launchApp case final app?)

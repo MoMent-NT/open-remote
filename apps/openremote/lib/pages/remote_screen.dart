@@ -1247,6 +1247,22 @@ class RemoteScreenState extends State<RemoteScreen>
           _pointerLock.unlock(reason: PointerLockReason.viewOnly);
           _nativeTouch.cancelAll();
         }
+        if (widget.target.temporary) {
+          final s = S.of(context);
+          final allowed = <String>[
+            if (_clipboardAllowed) s.blindPermClipboard,
+            if (_audioAllowed) s.blindPermAudio,
+            if (widget.target.allowFiles) s.blindPermFiles,
+            if (e['microphone'] == true) s.blindPermMicrophone,
+            if (e['gamepad'] == true) s.blindPermGamepad,
+          ];
+          showSessionHint(
+            context,
+            allowed.isEmpty
+                ? s.blindShareSessionControlOnly
+                : s.blindShareSessionAllowed(allowed.join('、')),
+          );
+        }
         if (_control) widget.security?.restorePreferences();
         _set(_recovery.active ? RemotePhase.switching : RemotePhase.connecting);
       case 'video-size':

@@ -348,12 +348,27 @@ void main() {
     }
     for (final code in ['01234567', '001234567']) {
       expect(lan.pairBlind(' $code '), isTrue);
-      expect(bridge.commands.last, {'kind': 'blind-pair', 'code': code});
+      expect(
+        bridge.commands.last,
+        code.length == 9
+            ? {
+                'kind': 'blind-pair',
+                'temporary': true,
+                'blindOrigin': _origin,
+                'code': code,
+              }
+            : {'kind': 'blind-pair', 'code': code},
+      );
       expect(lan.confirmingShare, code.length == 9);
       lan.receive({'kind': 'failed'});
     }
     expect(lan.addAddress(shareLink), isTrue);
-    expect(bridge.commands.last, {'kind': 'blind-pair', 'code': '001234567'});
+    expect(bridge.commands.last, {
+      'kind': 'blind-pair',
+      'temporary': true,
+      'blindOrigin': _origin,
+      'code': '001234567',
+    });
   });
 
   testWidgets('pairBlind 可按 temporary 参数严格区分绑定码与临时共享码', (tester) async {
@@ -368,7 +383,12 @@ void main() {
     expect(bridge.commands.last, {'kind': 'blind-pair', 'code': '01234567'});
     lan.receive({'kind': 'failed'});
     expect(lan.pairBlind('001234567', temporary: true), isTrue);
-    expect(bridge.commands.last, {'kind': 'blind-pair', 'code': '001234567'});
+    expect(bridge.commands.last, {
+      'kind': 'blind-pair',
+      'temporary': true,
+      'blindOrigin': _origin,
+      'code': '001234567',
+    });
   });
 
   testWidgets('临时共享权限默认勾选剪切板和音频，修改后持久化并同步给核心', (tester) async {
@@ -413,7 +433,12 @@ void main() {
       await lan.setBlindEnabled(true);
       for (final expire in [true, false]) {
         expect(lan.showBlindInvite(true, temporary: true), isTrue);
-        expect(bridge.commands.last, {'kind': 'blind-invite', 'allow': true, 'temporary': true});
+        expect(bridge.commands.last, {
+          'kind': 'blind-invite',
+          'allow': true,
+          'temporary': true,
+          'blindOrigin': _origin,
+        });
         lan.receive(_invite);
         expect(lan.blindInvite, isNull);
         lan.receive({'kind': 'blind-invite', 'origin': _origin,
@@ -728,4 +753,453 @@ void main() {
     expect(bridge.commands.single.containsKey('revoked'), isFalse);
     lan.dispose();
   });
+
+  testWidgets('长期开关关闭时仍可临时协助，且不改写偏好；离开页面释放空闲临时邀请', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    final lan = await start();
+    try {
+      lan.visible = true;
+      expect(lan.blindEnabled, isFalse);
+      expect(lan.showBlindInvite(true, temporary: true), isTrue);
+      expect(lan.blindEnabled, isFalse);
+      expect(lan.assistActive, isTrue);
+      expect(prefs.getBool('lan.blindEnabled.v1'), isNull);
+      expect(bridge.commands.last, {
+        'kind': 'blind-invite',
+        'allow': true,
+        'temporary': true,
+        'blindOrigin': _origin,
+      });
+      lan.receive({
+        'kind': 'blind-invite',
+        'origin': _origin,
+        'temporary': true,
+        'code': '001234567',
+      });
+      expect(lan.blindInvite?.code, '001234567');
+      // 离开协助页释放空闲临时邀请，恢复局域网配对可用状态。
+      lan.cancelIdleTemporaryInvite();
+      await tester.pump();
+      expect(lan.blindInviting, isFalse);
+      expect(lan.assistActive, isFalse);
+      expect(lan.blindEnabled, isFalse);
+      expect(bridge.commands.last, {
+        'kind': 'blind-invite',
+        'allow': false,
+        'temporary': true,
+      });
+
+      // 主控端长期开关关闭时也可凭 9 位码发起临时协助。
+      expect(lan.pairBlind('001234567', temporary: true), isTrue);
+      expect(lan.blindEnabled, isFalse);
+      expect(lan.assistActive, isTrue);
+      expect(prefs.getBool('lan.blindEnabled.v1'), isNull);
+    } finally {
+      lan.dispose();
+      debugDefaultTargetPlatformOverride = null;
+    }
+  });
+
+  testWidgets('临时协助确认读取对端预发权限，确认中修改默认权限会取消旧确认', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    final lan = await start();
+    try {
+      lan.visible = true;
+      expect(lan.pairBlind('001234567', temporary: true), isTrue);
+      // 旧版被控端未预发 permissions 时，主控端保持 null 不臆测默认值。
+      lan.receive(confirmShare);
+      expect(lan.confirmingSharePermissions, isNull);
+      lan.receive({'kind': 'dismiss', 'id': 'q'});
+      lan.receive({'kind': 'failed'});
+
+      // 新版被控端预发权限时，主控端精确显示该权限集合。
+      expect(lan.pairBlind('001234567', temporary: true), isTrue);
+      const hostPerms = BlindSharePermissions(
+        clipboard: false,
+        audio: true,
+        files: true,
+        microphone: false,
+        gamepad: true,
+      );
+      final seenPerms = <BlindSharePermissions?>[];
+      final completer = Completer<bool>();
+      lan.confirm = (_, _, _) {
+        seenPerms.add(lan.confirmingSharePermissions);
+        return completer.future;
+      };
+      lan.receive({...confirmShare, 'permissions': hostPerms.toJson()});
+      expect(seenPerms.single, hostPerms);
+      lan.receive({'kind': 'dismiss', 'id': 'q'});
+      completer.complete(false);
+      await tester.pump();
+      lan.receive({'kind': 'failed'});
+
+      // 被控端确认期间修改权限会立刻拒绝旧确认并触发 dismiss。
+      expect(lan.showBlindInvite(true, temporary: true), isTrue);
+      var dismissed = false;
+      lan.dismiss = () => dismissed = true;
+      final hostConfirm = Completer<bool>();
+      lan.confirm = (_, _, _) => hostConfirm.future;
+      lan.receive({...confirmShare, 'incoming': true});
+      await lan.setSharePermissions(const BlindSharePermissions(files: true));
+      expect(dismissed, isTrue);
+      expect(lan.question, isNull);
+      expect(
+        bridge.commands.where((c) => c['kind'] == 'answer').last,
+        {'kind': 'answer', 'id': 'q', 'allow': false},
+      );
+      hostConfirm.complete(true);
+      await tester.pump();
+    } finally {
+      lan.dispose();
+      debugDefaultTargetPlatformOverride = null;
+    }
+  });
+
+  testWidgets('取消配对持久化失败可重试，启动冲突按序号裁决或暂停自动信任', (tester) async {
+    // 1. 启动冲突：revoked.seq >= pair.seq -> 丢弃旧配对，不交给核心。
+    await seed({
+      'lan.pairs.v1': [jsonEncode({..._host.saved, 'seq': 1})],
+      'lan.revoked.v1': [
+        jsonEncode({
+          'id': _host.id,
+          'pin': _host.pin,
+          'platform': _host.platform,
+          'at': DateTime.now().millisecondsSinceEpoch,
+          'seq': 2,
+        }),
+      ],
+    });
+    var lan = await start();
+    expect(lan.paired, isEmpty);
+    expect(bridge.commands.single['peers'], isEmpty);
+    expect(bridge.commands.single['revoked'], isNotEmpty);
+    lan.dispose();
+
+    // 2. 启动冲突：重新配对 seq 更大 -> 保留新配对并清除旧撤销。
+    await seed({
+      'lan.pairs.v1': [jsonEncode({..._host.saved, 'seq': 5})],
+      'lan.revoked.v1': [
+        jsonEncode({
+          'id': _host.id,
+          'pin': _host.pin,
+          'platform': _host.platform,
+          'at': DateTime.now().millisecondsSinceEpoch,
+          'seq': 2,
+        }),
+      ],
+    });
+    lan = await start();
+    expect(lan.paired.containsKey(_host.id), isTrue);
+    expect(bridge.commands.single.containsKey('revoked'), isFalse);
+    lan.dispose();
+
+    // 3. 旧版双无序号冲突 -> 暂停自动信任，不交给核心，并回调 pairConflictsDetected。
+    await seed({
+      'lan.pairs.v1': [jsonEncode({..._host.saved, 'addresses': ['192.168.1.9:41234']})],
+      'lan.revoked.v1': [
+        jsonEncode({
+          'id': _host.id,
+          'pin': _host.pin,
+          'platform': _host.platform,
+          'at': DateTime.now().millisecondsSinceEpoch,
+        }),
+      ],
+    });
+    bridge = _Bridge();
+    final conflicts = <String>[];
+    lan = LanDirectory(() {}, startBridge: (_, _) async => bridge)
+      ..pairConflictsDetected = (peers) => conflicts.addAll(peers.map((p) => p.id));
+    await lan.start(prefs, LocalDevice(id: 'd' * 32, name: 'Me', platform: 'windows'));
+    expect(lan.paired, isEmpty);
+    expect(lan.conflictedPairs.containsKey(_host.id), isTrue);
+    expect(conflicts, [_host.id]);
+    expect(bridge.commands.single['peers'], isEmpty);
+    lan.dispose();
+
+    // 4. forget 返回 localSaved/revokeSaved 并在写入失败后保留可重试状态。
+    final failing = _FailingPrefs();
+    bridge = _Bridge();
+    lan = LanDirectory(() {}, startBridge: (_, _) async => bridge);
+    await lan.start(failing, LocalDevice(id: 'd' * 32, name: 'Me', platform: 'windows'));
+    lan.origin = 'http://127.0.0.1:4567';
+    paired(lan);
+    await tester.pump();
+    failing.failKeys.add('lan.pairs.v1');
+    final failedLocal = await lan.forget(_host.id);
+    expect(failedLocal.localSaved, isFalse);
+    expect(lan.paired, isEmpty);
+    expect(lan.pendingUnpairSave.containsKey(_host.id), isTrue);
+    failing.failKeys.clear();
+    final retriedLocal = await lan.forget(_host.id);
+    expect(retriedLocal.localSaved, isTrue);
+    expect(retriedLocal.revokeSaved, isTrue);
+    expect(lan.pendingUnpairSave, isEmpty);
+
+    paired(lan);
+    await tester.pump();
+    failing.failKeys.add('lan.revoked.v1');
+    final failedRevoke = await lan.forget(_host.id);
+    expect(failedRevoke.localSaved, isTrue);
+    expect(failedRevoke.revokeSaved, isFalse);
+    expect(lan.pendingRevokeSave.containsKey(_host.id), isTrue);
+    failing.failKeys.clear();
+    expect(await lan.retryRevokeSave(_host.id), isTrue);
+    expect(lan.pendingRevokeSave, isEmpty);
+    lan.dispose();
+  });
+
+  testWidgets('P0 #8 长期跨网关闭时 blind-shared 原子移交会话状态，切换长期开关不断开临时协助', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    try {
+      // 1. 被控端长期跨网关闭：确认 -> blind-shared -> prepare host/files -> 切换长期开关 -> 结束清理。
+      var lan = await start();
+      lan.visible = true;
+      final roles = <String>[];
+      var hostAssistDuringPrepare = false;
+      var hostSharedEndedCount = 0;
+      lan.prepareSharedHost = (peer) {
+        hostAssistDuringPrepare = lan.assistActive && lan.isSharedHost(peer);
+        roles.add('host');
+      };
+      lan.prepareSharedFiles = (peer) {
+        if (lan.assistActive && lan.isSharedHost(peer)) roles.add('files');
+      };
+      lan.sharedHostEnded = (_) => hostSharedEndedCount++;
+
+      expect(lan.blindEnabled, isFalse);
+      expect(lan.showBlindInvite(true, temporary: true), isTrue);
+      lan.receive({
+        'kind': 'blind-invite',
+        'origin': _origin,
+        'temporary': true,
+        'code': '001234567',
+      });
+      final hostConfirm = Completer<bool>();
+      lan.confirm = (_, _, _) => hostConfirm.future;
+      lan.receive({
+        ...confirmShare,
+        'incoming': true,
+        'permissions': const BlindSharePermissions(files: true).toJson(),
+      });
+      hostConfirm.complete(true);
+      await tester.pump();
+      lan.receive({
+        ...shared,
+        'incoming': true,
+        'origin': _origin,
+        'permissions': const BlindSharePermissions(files: true).toJson(),
+      });
+      expect(lan.blindInviting, isFalse);
+      expect(lan.blindEnabled, isFalse);
+      expect(lan.assistActive, isTrue);
+
+      lan.receive({'kind': 'prepare', 'temporary': true, 'role': 'host', 'id': _host.id});
+      lan.receive({'kind': 'prepare', 'temporary': true, 'role': 'files', 'id': _host.id});
+      expect(hostAssistDuringPrepare, isTrue);
+      expect(roles, ['host', 'files']);
+
+      // 会话期间切换长期跨网开关不得中止当前临时协助。
+      expect(await lan.setBlindEnabled(true), isTrue);
+      expect(lan.assistActive, isTrue);
+      expect(hostSharedEndedCount, 0);
+      expect(await lan.setBlindEnabled(false), isTrue);
+      expect(lan.assistActive, isTrue);
+      expect(hostSharedEndedCount, 0);
+
+      lan.receive({
+        'kind': 'blind-share-ended',
+        'incoming': true,
+        'id': _host.id,
+        'token': 'lan:once',
+      });
+      expect(hostSharedEndedCount, 1);
+      expect(lan.assistActive, isFalse);
+      expect(lan.blindEnabled, isFalse);
+      lan.dispose();
+
+      // 2. 主控端长期跨网关闭：确认 -> blind-shared 时 assistActive 仍为真，允许打开会话页。
+      lan = await start();
+      lan.visible = true;
+      var viewerAssistDuringCallback = false;
+      var viewerEndedCount = 0;
+      lan.shared = (peer, token) {
+        viewerAssistDuringCallback = lan.assistActive;
+      };
+      lan.sharedViewerEnded = (_, _) => viewerEndedCount++;
+
+      expect(lan.blindEnabled, isFalse);
+      expect(lan.pairBlind('001234567', temporary: true), isTrue);
+      final viewerConfirm = Completer<bool>();
+      lan.confirm = (_, _, _) => viewerConfirm.future;
+      lan.receive(confirmShare);
+      viewerConfirm.complete(true);
+      await tester.pump();
+      lan.receive({...shared, 'origin': _origin});
+      expect(lan.blindPairing, isFalse);
+      expect(lan.blindEnabled, isFalse);
+      expect(lan.assistActive, isTrue);
+      expect(viewerAssistDuringCallback, isTrue);
+
+      // 会话期间切换长期跨网开关不得关闭临时会话。
+      expect(await lan.setBlindEnabled(true), isTrue);
+      expect(lan.assistActive, isTrue);
+      expect(viewerEndedCount, 0);
+      expect(await lan.setBlindEnabled(false), isTrue);
+      expect(lan.assistActive, isTrue);
+      expect(viewerEndedCount, 0);
+
+      lan.releaseSharedViewer(_host.id, 'lan:once');
+      expect(lan.assistActive, isFalse);
+      expect(lan.blindEnabled, isFalse);
+      lan.dispose();
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+    }
+  });
+
+  testWidgets('P0 #9 revoked-done 与 pairs 保存失败的两种先后顺序均不丢墓碑且可恢复', (tester) async {
+    // 顺序 1：pairs 写入失败、revoked 写入成功，随后收到 revoked-done。
+    final prefs1 = _FailingPrefs();
+    bridge = _Bridge();
+    var lan = LanDirectory(() {}, startBridge: (_, _) async => bridge);
+    await lan.start(prefs1, LocalDevice(id: 'd' * 32, name: 'Me', platform: 'windows'));
+    lan.origin = 'http://127.0.0.1:4567';
+    paired(lan);
+    await tester.pump();
+
+    prefs1.failKeys.add('lan.pairs.v1');
+    final r1 = await lan.forget(_host.id);
+    expect(r1.localSaved, isFalse);
+    expect(r1.revokeSaved, isTrue);
+    expect(lan.pendingUnpairSave.containsKey(_host.id), isTrue);
+
+    lan.receive({'kind': 'revoked-done', 'id': _host.id, 'pin': _host.pin});
+    await tester.pump();
+    lan.dispose();
+
+    // 重启（存储仍未修复）：旧配对不得恢复，也不得重发远端撤销。
+    bridge = _Bridge();
+    lan = LanDirectory(() {}, startBridge: (_, _) async => bridge);
+    await lan.start(prefs1, LocalDevice(id: 'd' * 32, name: 'Me', platform: 'windows'));
+    expect(lan.paired, isEmpty);
+    expect(bridge.commands.single['peers'], isEmpty);
+    expect(bridge.commands.single.containsKey('revoked'), isFalse);
+    lan.dispose();
+
+    // 存储恢复后重启：启动修复 lan.pairs.v1 并清理已投递墓碑。
+    prefs1.failKeys.clear();
+    bridge = _Bridge();
+    lan = LanDirectory(() {}, startBridge: (_, _) async => bridge);
+    await lan.start(prefs1, LocalDevice(id: 'd' * 32, name: 'Me', platform: 'windows'));
+    expect(lan.paired, isEmpty);
+    expect(prefs1.getStringList('lan.pairs.v1'), isEmpty);
+    expect(prefs1.getStringList('lan.revoked.v1'), isEmpty);
+    lan.dispose();
+
+    // 顺序 2a：revoked-done 早于 pairs 保存结果到达，且 pairs 保存最终失败。
+    final prefs2 = _FailingPrefs();
+    bridge = _Bridge();
+    lan = LanDirectory(() {}, startBridge: (_, _) async => bridge);
+    await lan.start(prefs2, LocalDevice(id: 'd' * 32, name: 'Me', platform: 'windows'));
+    lan.origin = 'http://127.0.0.1:4567';
+    paired(lan);
+    await tester.pump();
+
+    final gateFail = Completer<bool>();
+    prefs2.pendingSave['lan.pairs.v1'] = gateFail;
+    final futFail = lan.forget(_host.id);
+    // 在 _save() 尚未完成时提前收到 revoked-done。
+    lan.receive({'kind': 'revoked-done', 'id': _host.id, 'pin': _host.pin});
+    gateFail.complete(false);
+    final resFail = await futFail;
+    expect(resFail.localSaved, isFalse);
+    expect(resFail.revokeSaved, isTrue);
+    expect(lan.pendingUnpairSave.containsKey(_host.id), isTrue);
+    lan.dispose();
+
+    // 重启验证仍不恢复旧配对；随后再次重启在正常存储下完成修复。
+    bridge = _Bridge();
+    lan = LanDirectory(() {}, startBridge: (_, _) async => bridge);
+    await lan.start(prefs2, LocalDevice(id: 'd' * 32, name: 'Me', platform: 'windows'));
+    expect(lan.paired, isEmpty);
+    expect(prefs2.getStringList('lan.pairs.v1'), isEmpty);
+    expect(prefs2.getStringList('lan.revoked.v1'), isEmpty);
+
+    // 顺序 2b：revoked-done 早于 pairs 保存结果到达，且 pairs 保存最终成功。
+    paired(lan);
+    await tester.pump();
+    final gateOk = Completer<bool>();
+    prefs2.pendingSave['lan.pairs.v1'] = gateOk;
+    final futOk = lan.forget(_host.id);
+    lan.receive({'kind': 'revoked-done', 'id': _host.id, 'pin': _host.pin});
+    gateOk.complete(true);
+    final resOk = await futOk;
+    expect(resOk.localSaved, isTrue);
+    expect(resOk.revokeSaved, isTrue);
+    expect(prefs2.getStringList('lan.pairs.v1'), isEmpty);
+    expect(prefs2.getStringList('lan.revoked.v1'), isEmpty);
+    expect(lan.pendingUnpairSave, isEmpty);
+    expect(lan.pendingRevokeSave, isEmpty);
+
+    // 后续重新配对（更大 seq）在重启后正常恢复。
+    paired(lan);
+    await tester.pump();
+    lan.dispose();
+    bridge = _Bridge();
+    lan = LanDirectory(() {}, startBridge: (_, _) async => bridge);
+    await lan.start(prefs2, LocalDevice(id: 'd' * 32, name: 'Me', platform: 'windows'));
+    expect(lan.paired.containsKey(_host.id), isTrue);
+    lan.dispose();
+  });
+}
+
+class _FailingPrefs implements SharedPreferences {
+  final _data = <String, Object>{};
+  final failKeys = <String>{};
+  final pendingSave = <String, Completer<bool>>{};
+
+  @override
+  Future<bool> setStringList(String key, List<String> value) async {
+    final gate = pendingSave.remove(key);
+    if (gate != null) {
+      final ok = await gate.future;
+      if (!ok) return false;
+      _data[key] = List<String>.from(value);
+      return true;
+    }
+    if (failKeys.contains(key)) return false;
+    _data[key] = List<String>.from(value);
+    return true;
+  }
+
+  @override
+  List<String>? getStringList(String key) =>
+      _data[key] is List<String> ? List<String>.from(_data[key] as List<String>) : null;
+
+  @override
+  Object? get(String key) => _data[key];
+
+  @override
+  bool? getBool(String key) => _data[key] as bool?;
+
+  @override
+  String? getString(String key) => _data[key] as String?;
+
+  @override
+  Future<bool> setBool(String key, bool value) async {
+    if (failKeys.contains(key)) return false;
+    _data[key] = value;
+    return true;
+  }
+
+  @override
+  Future<bool> setString(String key, String value) async {
+    if (failKeys.contains(key)) return false;
+    _data[key] = value;
+    return true;
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

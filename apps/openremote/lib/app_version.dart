@@ -5,8 +5,13 @@
 
 import 'package:package_info_plus/package_info_plus.dart';
 
-const appVersion = 'MF0.1.0-B';
-const appBuildNumber = '126';
+const appVersion = 'MF0.1.1-B';
+const appBuildNumber = '127';
+
+/// Returns true for fork `MF*` builds distributed via manual GitHub Release
+/// downloads rather than in-place remote self-updates.
+bool isManualDownloadChannelVersion(String version) =>
+    version.trim().toUpperCase().startsWith('MF');
 
 /// Reads platform package info and normalizes version/build to [appVersion]
 /// and [appBuildNumber] so both Android and prebuilt Windows runners display

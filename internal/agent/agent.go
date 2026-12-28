@@ -697,7 +697,7 @@ func (w *hostWorker) runRequest(parent context.Context, request sigproto.Message
 		}
 		defer receiver.Close()
 	}
-	if err = writeSignal(sigproto.Message{Kind: "approval", Trickle: request.Account && !request.Assist && !display, Handoff: request.Account && !request.Assist && !display, ICERestart: !config.LoopbackOnly, Mode: approval.Mode, Audio: approval.Audio, Clipboard: approval.Clipboard, Files: receiver != nil}); err != nil {
+	if err = writeSignal(sigproto.Message{Kind: "approval", Trickle: request.Account && !request.Assist && !display, Handoff: request.Account && !request.Assist && !display, ICERestart: !config.LoopbackOnly, Mode: approval.Mode, Audio: approval.Audio, Clipboard: approval.Clipboard, Files: receiver != nil, Microphone: approval.Mode == sigproto.ModeControl && approval.Microphone, Gamepad: approval.Mode == sigproto.ModeControl && approval.Gamepad}); err != nil {
 		return err
 	}
 	approvalSent := time.Since(startupAt).Milliseconds()

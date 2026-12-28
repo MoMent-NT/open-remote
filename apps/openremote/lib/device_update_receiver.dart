@@ -61,7 +61,9 @@ class DeviceUpdateReceiver {
       final release = updates.release;
       if (!current()) return;
       if (updates.status == UpdateStatus.unavailable ||
+          updates.status == UpdateStatus.externalAvailable ||
           release == null ||
+          release.externalOnly ||
           appVersionBelow(release.version.toString(), job.minimum)) {
         await fail('unavailable');
         return;

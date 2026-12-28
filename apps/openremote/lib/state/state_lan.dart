@@ -201,11 +201,32 @@ extension LanState on AppState {
     if (!_disposed && !_quitting) _notify();
   }
 
+  String _sharedFilesKey(LanPeer peer) =>
+      'share-files:${peer.id}:${peer.token ?? ''}';
+
+  void _stopSharedHostFiles(LanPeer peer) {
+    _lanWorkers[_sharedFilesKey(peer)]?.stop();
+  }
+
+  @visibleForTesting
+  String sharedFilesWorkerKeyForTest(LanPeer peer) => _sharedFilesKey(peer);
+
+  @visibleForTesting
+  void putLanWorkerForTest(String key, FilesProcess process) =>
+      _lanWorkers[key] = process;
+
+  @visibleForTesting
+  void stopSharedHostFilesForTest(LanPeer peer) => _stopSharedHostFiles(peer);
+
   Future<void> _prepareLan(String role, String id, {LanPeer? sharedHost}) async {
     final device = client.device;
     final token = lan.hostToken;
     final pairing = sharedHost ?? lan.paired[id];
-    final key = role == 'terminal' ? 'terminal:$id' : role;
+    final key = role == 'terminal'
+        ? 'terminal:$id'
+        : role == 'files' && sharedHost != null
+            ? _sharedFilesKey(sharedHost)
+            : role;
     if (_disposed ||
         _quitting ||
         device == null ||
@@ -222,8 +243,11 @@ extension LanState on AppState {
         lan.hostToken == token &&
         (sharedHost == null
             ? identical(lan.paired[id], pairing)
-            : (role == 'host' || (role == 'files' && lan.sharePermissions.files)) &&
-                lan.blindEnabled && lan.visible && lan.isSharedHost(sharedHost));
+            : (role == 'host' ||
+                    (role == 'files' && lan.activeHostSharePermissions.files)) &&
+                (lan.blindEnabled || lan.assistActive) &&
+                lan.visible &&
+                lan.isSharedHost(sharedHost));
     try {
       if (role == 'host') {
         // A resident agent registers again only after the native host-clean
@@ -254,7 +278,7 @@ extension LanState on AppState {
         if (sharedHost != null) {
           lan.sharedHostEnded = (peer) {
             if (!identical(peer, sharedHost) || !identical(_lanHost, h)) return;
-            _lanWorkers['files']?.stop();
+            _stopSharedHostFiles(sharedHost);
             ended();
             unawaited(h.stop());
           };
@@ -288,7 +312,7 @@ extension LanState on AppState {
         if (_lanWorkers[key] != process) return;
         _lanWorkers.remove(key);
         process.stop();
-        if (role == 'files') {
+        if (role == 'files' && sharedHost == null) {
           _lanFilesRequest = null;
         }
         for (final request in pending) {
@@ -381,11 +405,11 @@ extension LanState on AppState {
     }
   }
 
-  void forgetLan(String id) {
+  Future<UnpairResult> forgetLan(String id) async {
     if (_toolRequest?.lanId == id) _answerHostTool(incomingTool, false);
     if (_handoff?.id == id) _answerHandoff('deny');
-    lan.forget(id);
     _lanWorkers['terminal:$id']?.stop();
+    return lan.forget(id);
   }
 
   void _stopLanWorkers() {

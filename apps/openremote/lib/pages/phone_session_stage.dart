@@ -48,9 +48,9 @@ extension _SessionStage on _PhoneSessionPageState {
 
   Widget _body(BuildContext context, bool landscape) {
     final s = S.of(context);
-    final media = MediaQuery.of(context);
-    final pad = media.padding;
-    final viewPad = media.viewPadding;
+    final size = MediaQuery.sizeOf(context);
+    final pad = MediaQuery.paddingOf(context);
+    final viewPad = MediaQuery.viewPaddingOf(context);
     final rawSafe = EdgeInsets.fromLTRB(
       math.max(viewPad.left, pad.left),
       math.max(viewPad.top, pad.top),
@@ -92,15 +92,7 @@ extension _SessionStage on _PhoneSessionPageState {
           : (landscape && hasSideCutout ? 12.0 : ORSpace.xs),
       top: effectiveTopSafe + ORSpace.xs,
     );
-    final keyboardInset = media.viewInsets.bottom;
     final controlsEnabled = _controlAllowed;
-    final showShortcutKeys = controlsEnabled && _keyboardFocus.hasFocus && keyboardInset > 0;
-    // The portrait dock loses its bottom safe-area padding above the keyboard.
-    final coveredDockPadding = !landscape
-        ? (media.viewPadding.bottom - pad.bottom).clamp(0.0, keyboardInset)
-        : 0.0;
-    final coveredHeight =
-        keyboardInset - coveredDockPadding + (showShortcutKeys ? _ShortcutKeys.height : 0.0);
 
     final showAllItem = ORDockItem(
       icon: AppIcons.gridView,
@@ -167,8 +159,8 @@ extension _SessionStage on _PhoneSessionPageState {
         ? [opsItem, keyboardItem, showDesktopItem, showAllItem, hideItem]
         : [showAllItem, showDesktopItem, keyboardItem, opsItem, hideItem];
     // Use the full landscape height when typing so square cells keep their size.
-    final tabletRail = !_lockPortraitOnExit && media.size.width >= 600;
-    final dockHeight = (media.size.shortestSide - dockTop).clamp(
+    final tabletRail = !_lockPortraitOnExit && size.width >= 600;
+    final dockHeight = (size.shortestSide - dockTop).clamp(
       tabletRail ? 56.0 * dockItems.length : 220.0,
       tabletRail ? 68.0 * dockItems.length : double.infinity,
     );
@@ -177,13 +169,21 @@ extension _SessionStage on _PhoneSessionPageState {
     final visible = pending || _toolbarVisible;
     final sideRight = dockRight + (visible ? dockWidth : 0.0);
     // The dock floats on tablets, so the panel floats beside it.
-    final panelGap = media.size.shortestSide >= 600 ? ORSpace.md : 0.0;
+    final panelGap = size.shortestSide >= 600 ? ORSpace.md : 0.0;
     final items = pending
         ? [for (final item in dockItems) ORDockItem(icon: item.icon, label: item.label)]
         : dockItems;
     final sessionDock = ORSessionDock(
       axis: landscape ? Axis.vertical : Axis.horizontal,
       items: items,
+    );
+    final overlayInset = EdgeInsets.fromLTRB(
+      math.max(effectiveLeftSafe, cornerSafe),
+      effectiveTopSafe,
+      landscape
+          ? math.max(sideRight, cornerSafe)
+          : math.max(effectiveRightSafe, cornerSafe),
+      0,
     );
     final stage = Focus(
       focusNode: _hardwareFocus,
@@ -193,14 +193,7 @@ extension _SessionStage on _PhoneSessionPageState {
         builder: (context) => _stage(
           context,
           viewportInset: viewportInset,
-          overlayInset: EdgeInsets.fromLTRB(
-            math.max(effectiveLeftSafe, cornerSafe),
-            effectiveTopSafe,
-            landscape
-                ? math.max(sideRight, cornerSafe)
-                : math.max(effectiveRightSafe, cornerSafe),
-            0,
-          ),
+          overlayInset: overlayInset,
           statsInset: statsInset,
           keysInset: landscape
               ? EdgeInsets.fromLTRB(
@@ -222,8 +215,6 @@ extension _SessionStage on _PhoneSessionPageState {
             0,
           ),
           toolbarVisible: visible,
-          showShortcutKeys: showShortcutKeys,
-          coveredHeight: coveredHeight,
         ),
       ),
     );
@@ -396,6 +387,43 @@ extension _SessionStage on _PhoneSessionPageState {
               ),
             ),
           ),
+        // Isolate IME inset rebuilds to the lightweight shortcut bar so the
+        // video stage, underlay SurfaceView, and dock never relayout per frame.
+        Positioned.fill(
+          child: Builder(
+            builder: (context) {
+              final keyboardInset = MediaQuery.viewInsetsOf(context).bottom;
+              if (!controlsEnabled ||
+                  !_keyboardFocus.hasFocus ||
+                  keyboardInset <= 0) {
+                return const SizedBox.shrink();
+              }
+              return Align(
+                alignment: Alignment.bottomCenter,
+                child: Padding(
+                  padding: EdgeInsets.only(
+                    left: overlayInset.left,
+                    right: overlayInset.right,
+                    bottom: keyboardInset,
+                  ),
+                  child: _ShortcutKeys(
+                    remoteIsMac: _remoteIsMac,
+                    activeModifiers: _stickyModifiers,
+                    onKey: (label, code, isModifier) {
+                      if (!_live) {
+                        _showHint(label);
+                      } else if (isModifier) {
+                        _toggleStickyModifier(code);
+                      } else {
+                        _sendKeyTap(code);
+                      }
+                    },
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
       ],
     );
   }
@@ -408,8 +436,6 @@ extension _SessionStage on _PhoneSessionPageState {
     EdgeInsets keysInset = EdgeInsets.zero,
     EdgeInsets handleInset = EdgeInsets.zero,
     required bool toolbarVisible,
-    required bool showShortcutKeys,
-    required double coveredHeight,
   }) {
     _stageContext = context;
     final s = S.of(context);
@@ -458,7 +484,7 @@ extension _SessionStage on _PhoneSessionPageState {
           stage.height,
         );
         final keysArea = Rect.fromLTRB(keysLeft, keysTop, keysRight, keysBottom);
-        final base = _baseScreenRect(viewport, coveredHeight);
+        final base = _baseScreenRect(viewport, 0.0);
         final stageRect = Offset.zero & stage;
         _lastBaseRect = base;
         _lastStageViewport = viewport;
@@ -981,28 +1007,7 @@ extension _SessionStage on _PhoneSessionPageState {
         );
       },
     );
-    return Column(
-      children: [
-        Expanded(child: canvas),
-        if (showShortcutKeys)
-          Padding(
-            padding: EdgeInsets.only(left: leftOverlay, right: rightOverlay),
-            child: _ShortcutKeys(
-              remoteIsMac: _remoteIsMac,
-              activeModifiers: _stickyModifiers,
-              onKey: (label, code, isModifier) {
-                if (!_live) {
-                  _showHint(label);
-                } else if (isModifier) {
-                  _toggleStickyModifier(code);
-                } else {
-                  _sendKeyTap(code);
-                }
-              },
-            ),
-          ),
-      ],
-    );
+    return canvas;
   }
 
   bool get _androidUnderlayActive {
