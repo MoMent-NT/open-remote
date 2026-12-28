@@ -5,7 +5,7 @@
 <h1 align="center">OpenRemote</h1>
 
 <p align="center">
-  Control your computers from anywhere. Pair directly on your local network, or host your own server.
+  Control your computers from anywhere. Direct LAN pairing, account-free cross-network pairing, one-time remote assistance, or host your own server.
 </p>
 
 <p align="center">
@@ -29,7 +29,7 @@
 
 ![The device page on a computer, with the same devices listed on a phone](assets/screenshots/en/hero.webp)
 
-OpenRemote is an open-source remote desktop, currently providing Windows and Android builds. Devices on the same local or overlay network can pair and connect directly without an account; to reach computers across networks, host your own signaling and relay server.
+OpenRemote is an open-source remote desktop, currently providing Windows and Android builds. It supports account-free LAN pairing as well as built-in cross-network pairing and one-time remote assistance (direct P2P via serverless signaling, no TURN relay); host your own server if you need a relay or account management.
 
 > [!NOTE]
 > This repository is a modified fork of [pepedd864/open-remote](https://github.com/pepedd864/open-remote) (`Copyright (c) 2026 pepedd864`, GPL-3.0-only; see [NOTICE](NOTICE)). Last modified: `2026-12-29`. Current release: **`MF0.1.0-B`**.
@@ -175,15 +175,17 @@ Current release: **`MF0.1.0-B`**. Download packages from [GitHub Releases](https
 - **Android arm64-v8a**: `open-remote-android.apk` (currently debug-signed)
 - **Checksums**: `SHA256SUMS.txt`
 
-Complete Corresponding Source for the release is available under the [`MF0.1.0-B`](https://github.com/MoMent-NT/open-remote/releases/tag/MF0.1.0-B) tag on GitHub Releases. In-app update checks read `.github/update-feed.json` from this repository (with a fallback to `releases.atom`) and direct users to GitHub Releases when a newer `MF*` build is available.
+Complete Corresponding Source for the release is available under the [`MF0.1.0-B`](https://github.com/MoMent-NT/open-remote/releases/tag/MF0.1.0-B) tag on GitHub Releases. In-app update checks read `.github/update-feed.json`, automatically falling back concurrently to jsDelivr mirrors (`fastly` / `gcore` / `testingcf`) and `releases.atom` when direct GitHub access is blocked, and direct users to GitHub Releases when a newer `MF*` build is available.
 
 On Windows, the system helper supports lock screen and UAC control when installed via an installer package.
 
 ### Connect
 
-- **LAN pairing (no account or server)**: open OpenRemote on both devices, allow local network access, choose **LAN pairing**, select the nearby computer (or enter its address manually on Linux), match the six-digit code on both sides and grant screen recording and input permissions on the host. Revoke anytime at the bottom of Device Info.
+- **Account-free cross-network pairing (8-digit long-term bind code)**: open **Cross-network → Account-free cross-network** on desktop (or the **Cross-net** tab on mobile) to generate a single-use 8-digit bind code (5-minute TTL). Enter it in the **Bind device** card on the other device, verify the matching code on both sides and confirm to establish a persistent pairing with LAN-first routing and mutual unpair sync.
+- **Remote assistance (9-digit temporary share code)**: open **Cross-network → Remote assistance** on desktop (or switch to **Remote assistance** on mobile). The 9-digit temporary code is hidden by default (10-minute TTL, single-use, never saved to paired devices), with a permissions gear icon next to it (clipboard and audio enabled by default). The helper enters it in the card below and verifies the match to start a one-time session.
+- **LAN pairing (no account or server)**: open OpenRemote on both devices, allow local network access, choose **LAN pairing**, select the nearby computer (or enter its address manually if not discovered), match the six-digit code on both sides and grant screen recording and input permissions on the host. Revoke anytime at the bottom of Device Info.
 - **Overlay network (no account)**: once both devices share an overlay network, open **LAN pairing → Pairing code and address** on the host, switch to the overlay address and enter it (or scan the QR code) on the controller. Pairing over public IPs is off by default under **Settings → Security**.
-- **Across networks with an account**: official builds come pre-filled with a signaling-only server (no relay) that works when peer-to-peer connections succeed. For relay support or full data ownership, see the [Self-Hosting Guide](docs/SELF_HOSTING.md).
+- **Self-hosted server (optional)**: built-in account-free cross-network connections use direct WebRTC P2P only (no TURN relay). If you need relay support behind strict NATs or full account management, see the [Self-Hosting Guide](docs/SELF_HOSTING.md).
 
 ## Documentation and tools
 
@@ -195,14 +197,17 @@ On Windows, the system helper supports lock screen and UAC control when installe
 
 ```mermaid
 flowchart LR
-  V[Controlling device] <-->|Signaling| S[Your server]
-  S <-->|Signaling| H[Controlled computer]
-  V <==>|Direct WebRTC connection| H
-  V <-.->|Fallback| R[TURN relay]
+  V[Controlling device] <-->|Short code / blind signaling| W["Serverless signaling (Cloudflare Worker)"]
+  W <-->|Short code / blind signaling| H[Controlled computer]
+  V <==>|Direct WebRTC P2P| H
+  V <-.->|Optional: self-hosted| R[Self-hosted signaling & TURN relay]
   R <-.-> H
 ```
 
-On a local network, paired devices exchange signaling directly without a server or relay. Clients are built with Flutter alongside native Swift, C++ and Kotlin code for capture, codecs, rendering and input; the transport and server are written in Go on top of [Pion WebRTC](https://github.com/pion/webrtc).
+- **LAN direct**: paired devices on the same local network exchange signaling and media directly without any external server.
+- **Account-free cross-network & remote assistance**: the built-in Cloudflare Worker (`https://openremote.m2nt.xyz`, backed by Durable Objects `SignalRoom` and `CodeStore`) handles single-use short-code redemption and end-to-end signaling, while STUN establishes direct WebRTC P2P connections. **No TURN relay is provided**—all video and control traffic flows directly between devices (strict symmetric NATs may fail to connect directly).
+- **Mutual unpair sync**: unpairing on either side immediately revokes the peer when online, or completes revocation automatically when the offline peer reconnects.
+- **Tech stack**: clients are built with Flutter, using native C++ and Kotlin on Windows and Android (upstream retains Swift, macOS and Linux code); transport and self-hosted server are written in Go on top of [Pion WebRTC](https://github.com/pion/webrtc); serverless cross-network signaling runs on TypeScript / Cloudflare Workers.
 
 | Path | Contents |
 | --- | --- |
@@ -211,11 +216,15 @@ On a local network, paired devices exchange signaling directly without a server 
 | [`packages/openremote_ui`](packages/openremote_ui) | Design system and shared components |
 | [`packages/openremote_client`](packages/openremote_client) | Dart client for the server API |
 | [`cmd`](cmd), [`internal`](internal) | Go server, relay, transport and CLI |
+| [`internal/blindsignal`](internal/blindsignal) | Account-free blind signaling and short-code protocol |
+| [`deploy/serverless-signal`](deploy/serverless-signal) | Cloudflare Worker serverless signaling and short-code service |
 | [`deploy`](deploy) | Docker Compose and Linux service templates |
 
 ## Security
 
-- Media and data travel over WebRTC encrypted with DTLS and SRTP between both devices; relays forward encrypted packets only.
+- Media and data travel over WebRTC encrypted with DTLS and SRTP between both devices; the Cloudflare Worker handles short codes and signaling only (never media), and self-hosted relays forward encrypted packets only.
+- 8-digit bind codes (5-minute TTL) and 9-digit temporary share codes (10-minute TTL) are single-use; **the short code itself is not a password**—both sides must still verify the confirmation code shown on each device.
+- Temporary share codes are discarded after use, never stored in the paired device list, and strictly restricted to the permissions selected in the gear popover (enforced again by the Go core).
 - Same-account and paired LAN devices connect without repeated prompts by default, and valid assistance codes or fixed passwords grant access directly. Enable **Settings → Security → Ask before allowing remote access** on any host that requires per-connection local approval.
 
 Please report suspected vulnerabilities privately as described in [SECURITY.md](SECURITY.md).

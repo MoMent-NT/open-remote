@@ -5,7 +5,7 @@
 <h1 align="center">开源远控 · OpenRemote</h1>
 
 <p align="center">
-  随时随地控制你的电脑。局域网内直接配对，跨网络可自建服务器。
+  随时随地控制你的电脑。支持局域网直连、无账号跨网配对与一次性远程协助，也支持自建服务器。
 </p>
 
 <p align="center">
@@ -29,7 +29,7 @@
 
 ![电脑上的设备页，手机上显示同一批设备](assets/screenshots/zh/hero.webp)
 
-OpenRemote 是一款开源远程桌面软件，当前版本提供 Windows 和 Android 客户端。同一局域网或组网内的设备无需账号即可直接配对连接；跨网络访问可自建信令与中继服务器。
+OpenRemote 是一款开源远程桌面软件，当前版本提供 Windows 和 Android 客户端。支持局域网免账号直连、内置无账号跨网配对与一次性远程协助（基于无服务器信令与 P2P 直连，无 TURN 中继）；如需中继或账号管理，也可自建服务器。
 
 > [!NOTE]
 > 本仓库基于上游 [pepedd864/open-remote](https://github.com/pepedd864/open-remote)（`Copyright (c) 2026 pepedd864`，GPL-3.0-only，见 [NOTICE](NOTICE)）修改并维护，修改日期 `2026-12-29`，当前发布版本 **`MF0.1.0-B`**。
@@ -162,15 +162,17 @@ OpenRemote 是一款开源远程桌面软件，当前版本提供 Windows 和 An
 - **Android arm64-v8a**：`open-remote-android.apk`（当前为 debug 签名）
 - **校验文件**：`SHA256SUMS.txt`
 
-对应源码可在 GitHub Releases 页面的 [`MF0.1.0-B`](https://github.com/MoMent-NT/open-remote/releases/tag/MF0.1.0-B) 标签下直接获取。应用内检查更新会读取本仓库 `.github/update-feed.json`（并在不可用时回退到 `releases.atom`），检测到新 `MF*` 版本后引导至 GitHub Releases 下载。
+对应源码可在 GitHub Releases 页面的 [`MF0.1.0-B`](https://github.com/MoMent-NT/open-remote/releases/tag/MF0.1.0-B) 标签下直接获取。应用内检查更新会优先读取 `.github/update-feed.json`，并在直连 GitHub 受阻时自动并发回退至 jsDelivr 镜像（`fastly` / `gcore` / `testingcf`）及 `releases.atom`，检测到新 `MF*` 版本后引导至 GitHub Releases 下载。
 
 Windows 端系统助手可用于操作锁屏和 UAC 弹窗；若使用自建或自行打包的安装程序，可按需选择是否安装。
 
 ### 连接方式
 
-- **局域网配对（免账号、免服务器）**：在两台设备上打开 OpenRemote 并允许本地网络，进入「局域网配对」选择附近电脑（Linux 或未发现时可手动输入地址），核对六位数字并在两端确认。被控电脑按系统提示授予屏幕录制与输入权限即可。可随时在设备信息底部取消配对。
+- **无账号跨网连接（8 位长期绑定码）**：桌面端打开「跨网连接 → 无账号跨网连接」（移动端打开底部「跨网」标签页），生成 8 位绑定码（5 分钟有效、一次性兑换）；对方在「设备绑定」卡片输入并核对数字确认后即可完成长期绑定，局域网优先，任一方取消配对会双向同步。
+- **远程协助（9 位临时共享码）**：桌面端打开「跨网连接 → 远程协助」（移动端切换至「远程协助」），本机默认隐藏 9 位临时共享码（10 分钟有效、用完即弃、不写入配对列表），共享码右侧的权限齿轮可管理权限（默认勾选剪贴板和音频）；协助方在下方卡片输入并核对即可开始单次协助。
+- **局域网配对（免账号、免服务器）**：在两台设备上打开 OpenRemote 并允许本地网络，进入「局域网配对」选择附近电脑（未发现时可手动输入地址），核对六位数字并在两端确认。被控电脑按系统提示授予屏幕录制与输入权限即可，可随时在设备信息底部取消配对。
 - **组网直连（免账号）**：两台设备加入同一组网后，在被控端打开「局域网配对 → 本机配对码与地址」切换至组网地址，主控端输入地址或扫码核对数字即可配对。公网地址配对默认关闭，可在「设置 → 安全」按需开启。
-- **跨网络账号连接**：发布的安装包已预填一个仅提供登录和信令（不提供中继）的服务器，两台设备能直连时即可使用。需要中继或希望完全掌握数据时，请参考[自建服务器指南](docs/SELF_HOSTING.zh-CN.md)。
+- **自建服务器（可选）**：内置无账号跨网默认仅走 WebRTC P2P 直连（不含 TURN 中继）；若处于严格 NAT 下需要中继流量或完整账号管理，请参考[自建服务器指南](docs/SELF_HOSTING.zh-CN.md)。
 
 ## 文档与工具
 
@@ -182,14 +184,17 @@ Windows 端系统助手可用于操作锁屏和 UAC 弹窗；若使用自建或�
 
 ```mermaid
 flowchart LR
-  V[主控设备] <-->|信令| S[你的服务器]
-  S <-->|信令| H[被控电脑]
-  V <==>|WebRTC 直连| H
-  V <-.->|无法直连时| R[TURN 中继]
+  V[主控设备] <-->|短码 / 盲信令| W["无服务器信令 (Cloudflare Worker)"]
+  W <-->|短码 / 盲信令| H[被控电脑]
+  V <==>|WebRTC P2P 直连| H
+  V <-.->|可选：自建服务器时| R[自建信令与 TURN 中继]
   R <-.-> H
 ```
 
-局域网内已配对设备直接交换信令，不经过服务器和中继。客户端使用 Flutter 编写，采集、编解码、渲染和输入由 Swift、C++ 与 Kotlin 原生实现；传输层与服务端使用 Go，基于 [Pion WebRTC](https://github.com/pion/webrtc)。
+- **局域网直连**：已配对设备在同一局域网直接交换信令与媒体，不经过外部服务器。
+- **无账号跨网与远程协助**：通过内置 Cloudflare Worker（`https://openremote.m2nt.xyz`，基于 Durable Objects `SignalRoom` 与 `CodeStore`）完成一次性短码兑换与端到端信令交换，并借助 STUN 进行 P2P 打洞直连；**不提供 TURN 流量中继**，所有画面与控制数据直接在设备间传输（对称 NAT 等严格网络下可能无法直连）。
+- **双向取消配对**：任一方解除配对后，在线时立即同步撤销，离线时则在重新上线后自动完成撤销。
+- **技术栈**：客户端基于 Flutter，Windows / Android 原生层使用 C++ 与 Kotlin（上游保留 Swift、macOS 与 Linux 代码）；传输层与服务端基于 Go 和 [Pion WebRTC](https://github.com/pion/webrtc)；无账号跨网信令基于 TypeScript / Cloudflare Workers。
 
 | 路径 | 内容 |
 | --- | --- |
@@ -198,11 +203,15 @@ flowchart LR
 | [`packages/openremote_ui`](packages/openremote_ui) | 设计系统与共用组件 |
 | [`packages/openremote_client`](packages/openremote_client) | 服务端 API 的 Dart 客户端 |
 | [`cmd`](cmd)、[`internal`](internal) | Go 服务端、中继、传输与命令行 |
+| [`internal/blindsignal`](internal/blindsignal) | 无账号跨网盲信令与短码协议 |
+| [`deploy/serverless-signal`](deploy/serverless-signal) | Cloudflare Worker 无服务器信令与短码服务 |
 | [`deploy`](deploy) | Docker Compose 与 Linux 服务模板 |
 
 ## 安全
 
-- 画面和数据通过 WebRTC 传输，两端之间采用 DTLS 与 SRTP 加密，中继仅转发密文数据包。
+- 画面和数据通过 WebRTC 传输，两端之间采用 DTLS 与 SRTP 加密；无服务器信令（Cloudflare Worker）仅处理短码与信令，不转发媒体流，自建中继也仅转发密文数据包。
+- 8 位绑定码（5 分钟有效）与 9 位临时共享码（10 分钟有效）均为一次性兑换；**短码本身不是访问密码**，双方仍需核对设备上的核对码。
+- 临时共享码用完即弃、不写入配对列表，并受权限齿轮所选权限限制（Go 核心进行二次校验）。
 - 同账号连接与已配对设备默认免重复确认，有效协助码或固定密码默认直接放行；如需每次连接都经本机审批，请在被控电脑的「设置 → 安全」开启「被控前需要本机确认」。
 
 如果怀疑存在安全漏洞，请按 [SECURITY.md](SECURITY.md) 的说明私下报告。
