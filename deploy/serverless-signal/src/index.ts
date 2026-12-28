@@ -23,6 +23,7 @@ export interface Env {
 
 type TurnConfig = Required<Pick<Env, "BOOTSTRAP_TOKEN" | "TURN_KEY_ID" | "TURN_API_TOKEN">>;
 const ROOM = /^\/v1\/room\/([a-f0-9]{64})$/;
+const UPDATE_FEED_URL = "https://raw.githubusercontent.com/MoMent-NT/open-remote/master/.github/update-feed.json";
 const STUN = "stun:stun.cloudflare.com:3478";
 const TURN_URLS = new Set([
   "turn:turn.cloudflare.com:3478?transport=udp",
@@ -118,11 +119,40 @@ function roomAccess(request: Request,env: Env) {
     return null;
 }
 
+async function fetchUpdateFeed(): Promise<Response> {
+  try {
+    const upstream = await fetch(UPDATE_FEED_URL, {
+      method: "GET",
+      redirect: "manual",
+      signal: AbortSignal.timeout(4000),
+      headers: { Accept: "application/json", "User-Agent": "openremote-blind-signal" },
+      cf: { cacheTtl: 60, cacheEverything: true },
+    } as RequestInit);
+    if (!upstream.ok) return json({ error: "update_feed_unavailable" }, 502);
+    const data = await upstream.json();
+    if (!Array.isArray(data)) return json({ error: "update_feed_unavailable" }, 502);
+    return Response.json(data, {
+      status: 200,
+      headers: { "Cache-Control": "public, max-age=60" },
+    });
+  } catch {
+    return json({ error: "update_feed_unavailable" }, 502);
+  }
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
     if (url.protocol !== "https:" || request.headers.has("Origin")) return json({ error: "forbidden" }, 403);
     if (url.search) return json({ error: "unexpected_query" }, 400);
+
+    if (url.pathname === "/update-feed.json") {
+      if (request.method !== "GET") return json({ error: "method_not_allowed" }, 405);
+      const ip = request.headers.get("CF-Connecting-IP") || "unknown";
+      const rejected = await rateLimit(env, "REQUEST_LIMIT", `ip:${ip}`);
+      if (rejected) return rejected;
+      return fetchUpdateFeed();
+    }
 
     const action = /^\/v1\/codes\/(create|redeem|cancel)$/.exec(url.pathname)?.[1];
     if (action) {

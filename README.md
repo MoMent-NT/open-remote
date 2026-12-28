@@ -175,7 +175,7 @@ Current release: **`MF0.1.1-B`**. Download packages from [GitHub Releases](https
 - **Android arm64-v8a**: `open-remote-android.apk` (currently debug-signed)
 - **Checksums**: `SHA256SUMS.txt`
 
-Complete Corresponding Source for the release is available under the [`MF0.1.1-B`](https://github.com/MoMent-NT/open-remote/releases/tag/MF0.1.1-B) tag on GitHub Releases. In-app update checks read `.github/update-feed.json`, automatically falling back concurrently to jsDelivr mirrors (`fastly` / `gcore` / `testingcf`) and `releases.atom` when direct GitHub access is blocked, and direct users to GitHub Releases when a newer `MF*` build is available.
+Complete Corresponding Source for the release is available under the [`MF0.1.1-B`](https://github.com/MoMent-NT/open-remote/releases/tag/MF0.1.1-B) tag on GitHub Releases. In-app update checks read `.github/update-feed.json`, automatically falling back concurrently to `openremote.m2nt.xyz/update-feed.json` (60s cache), jsDelivr mirrors (`fastly` / `gcore` / `testingcf` / `cdn`), and `releases.atom` when direct GitHub access is blocked, always picking the newest reachable feed version.
 
 On Windows, the system helper supports lock screen and UAC control when installed via an installer package.
 

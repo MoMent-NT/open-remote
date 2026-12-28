@@ -20,6 +20,10 @@ OpenRemote 的跨网配对信令服务。Worker 下发 STUN/TURN 配置，Signal
 
 迁移 v2 新增 SQLite Durable Object CodeStore。所有短码由同一个实例管理，兑换与撤销按服务端时间检查有效期，定时闹钟删除到期行并安排下一次清理。短码及票据在有效期间以明文存储，逻辑删除不保证底层备份立即擦除。
 
+### GET /update-feed.json
+
+反代本仓库 `master/.github/update-feed.json`（只读 JSON 数组，公开访问，不校验 `ROOM_TOKEN`，共用 `REQUEST_LIMIT`）。上游响应与客户端响应均缓存 **60 秒**（`Cache-Control: public, max-age=60`），用于国内直连客户端快速检查更新。上游失败或格式非法返回 502 `{"error":"update_feed_unavailable"}`（禁止缓存）。
+
 ### GET /v1/bootstrap
 
 返回 STUN 配置和当前是否提供中继：

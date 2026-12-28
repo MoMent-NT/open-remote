@@ -24,6 +24,7 @@ const updateEvents = {
 
 const _hosts = {
   'cnb.cool': 'cnb',
+  'openremote.m2nt.xyz': 'worker',
   'cdn.jsdelivr.net': 'jsdelivr',
   'fastly.jsdelivr.net': 'jsdelivr-fastly',
   'gcore.jsdelivr.net': 'jsdelivr-gcore',

@@ -162,7 +162,7 @@ OpenRemote 是一款开源远程桌面软件，当前版本提供 Windows 和 An
 - **Android arm64-v8a**：`open-remote-android.apk`（当前为 debug 签名）
 - **校验文件**：`SHA256SUMS.txt`
 
-对应源码可在 GitHub Releases 页面的 [`MF0.1.1-B`](https://github.com/MoMent-NT/open-remote/releases/tag/MF0.1.1-B) 标签下直接获取。应用内检查更新会优先读取 `.github/update-feed.json`，并在直连 GitHub 受阻时自动并发回退至 jsDelivr 镜像（`fastly` / `gcore` / `testingcf`）及 `releases.atom`，检测到新 `MF*` 版本后引导至 GitHub Releases 下载。
+对应源码可在 GitHub Releases 页面的 [`MF0.1.1-B`](https://github.com/MoMent-NT/open-remote/releases/tag/MF0.1.1-B) 标签下直接获取。应用内检查更新会优先读取 `.github/update-feed.json`，并在直连 GitHub 受阻时自动并发回退至 `openremote.m2nt.xyz/update-feed.json`（60 秒缓存）、jsDelivr 镜像（`fastly` / `gcore` / `testingcf` / `cdn`）及 `releases.atom`，优先选取版本号最新的一份并引导至 GitHub Releases 下载。
 
 Windows 端系统助手可用于操作锁屏和 UAC 弹窗；若使用自建或自行打包的安装程序，可按需选择是否安装。
 

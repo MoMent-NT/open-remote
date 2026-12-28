@@ -499,3 +499,60 @@ describe('公开短码', () => {
     assert.equal((await postCode(await start({}, false), 'cancel', {})).status, 503);
   });
 });
+
+function requestWithHeaders(site, path, { method = "GET", headers = {} } = {}) {
+  return new Promise((resolve, reject) => {
+    const call = https.request(`${site.origin}${path}`, { method, headers, rejectUnauthorized: false }, (response) => {
+      const chunks = [];
+      response.on("data", (chunk) => chunks.push(chunk));
+      response.on("end", () => {
+        const raw = Buffer.concat(chunks).toString("utf8");
+        resolve({
+          status: response.statusCode,
+          cacheControl: response.headers["cache-control"],
+          body: raw ? JSON.parse(raw) : null,
+        });
+      });
+    });
+    call.on("error", reject);
+    call.end();
+  });
+}
+
+describe("更新源代理", () => {
+  it("GET /update-feed.json 公开反代 JSON 数组并缓存 60 秒", async () => {
+    const sample = [{ tag_name: "MF0.1.1-B", external_only: true }];
+    const site = await start({ ROOM_TOKEN: "private" }, true, () =>
+      Response.json(sample, { status: 200 }),
+    );
+    const res = await requestWithHeaders(site, "/update-feed.json");
+    assert.equal(res.status, 200);
+    assert.equal(res.cacheControl, "public, max-age=60");
+    assert.deepEqual(res.body, sample);
+    assert.equal(
+      site.calls[0].url,
+      "https://raw.githubusercontent.com/MoMent-NT/open-remote/master/.github/update-feed.json",
+    );
+    assert.equal((await requestWithHeaders(site, "/update-feed.json", { method: "POST" })).status, 405);
+  });
+
+  it("上游异常或返回非数组时返回 502 且禁止缓存", async () => {
+    const errSite = await start({}, true, () => new Response("nope", { status: 503 }));
+    const errRes = await requestWithHeaders(errSite, "/update-feed.json");
+    assert.equal(errRes.status, 502);
+    assert.equal(errRes.cacheControl, "no-store");
+    assert.deepEqual(errRes.body, { error: "update_feed_unavailable" });
+
+    const objSite = await start({}, true, () => Response.json({ tag_name: "bad" }, { status: 200 }));
+    const objRes = await requestWithHeaders(objSite, "/update-feed.json");
+    assert.equal(objRes.status, 502);
+    assert.equal(objRes.cacheControl, "no-store");
+  });
+
+  it("触发 REQUEST_LIMIT 时返回 429", async () => {
+    const site = await start({}, async () => ({ success: false }), () => Response.json([]));
+    const res = await requestWithHeaders(site, "/update-feed.json");
+    assert.equal(res.status, 429);
+    assert.deepEqual(res.body, { error: "rate_limited" });
+  });
+});

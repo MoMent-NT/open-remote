@@ -2247,6 +2247,52 @@ void main() {
       expect(updates.supportsRemoteInstall, isFalse);
     },
   );
+
+  test(
+    'falls back to worker /update-feed.json and prefers newest mirror version',
+    () async {
+      final updates = updater(
+        MockClient((request) async {
+          if (request.url.host == 'raw.githubusercontent.com' ||
+              request.url.host == 'cdn.jsdelivr.net') {
+            throw const SocketException('Connection reset by peer');
+          }
+          if (request.url.host == 'fastly.jsdelivr.net' &&
+              request.url.path ==
+                  '/gh/MoMent-NT/open-remote@master/.github/update-feed.json') {
+            return http.Response.bytes(
+              utf8.encode(jsonEncode([release('MF0.1.0-B')])),
+              200,
+            );
+          }
+          if (request.url.host == 'openremote.m2nt.xyz' &&
+              request.url.path == '/update-feed.json') {
+            await Future<void>.delayed(const Duration(milliseconds: 40));
+            return http.Response.bytes(
+              utf8.encode(
+                jsonEncode([
+                  {...release('MF0.1.1-B'), 'external_only': true},
+                  release('MF0.1.0-B'),
+                ]),
+              ),
+              200,
+            );
+          }
+          throw const SocketException('Connection reset by peer');
+        }),
+        installedVersion: 'MF0.1.0-B',
+      );
+      addTearDown(updates.dispose);
+
+      await updates.check();
+      expect(updates.status, UpdateStatus.externalAvailable);
+      expect(updates.release?.tag, 'MF0.1.1-B');
+      expect(
+        updates.releasePageUri.toString(),
+        'https://github.com/MoMent-NT/open-remote/releases/tag/MF0.1.1-B',
+      );
+    },
+  );
 }
 
 String _nativePath(String path) => path.replaceAll('/', Platform.pathSeparator);

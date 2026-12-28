@@ -525,7 +525,7 @@ class ReleaseUpdates extends ChangeNotifier {
       }
       // Existing feeds are arrays. An envelope can also withdraw a tag
       // after the release itself has been removed from the list.
-      final feed = signed?.policy ?? await _plainFeed();
+      final feed = signed?.policy ?? await _plainFeed(build.version);
       final policy = feed is Map ? feed : const {};
       final updates = (feed is List ? feed : policy['releases']) as List;
       final entries = updates.whereType<Map<String, dynamic>>();
@@ -660,16 +660,37 @@ class ReleaseUpdates extends ChangeNotifier {
   }
 
   static const _plainFeedMirrors = [
+    'https://openremote.m2nt.xyz/update-feed.json',
     'https://fastly.jsdelivr.net/gh/$_repository@master/.github/update-feed.json',
     'https://gcore.jsdelivr.net/gh/$_repository@master/.github/update-feed.json',
     'https://testingcf.jsdelivr.net/gh/$_repository@master/.github/update-feed.json',
     'https://cdn.jsdelivr.net/gh/$_repository@master/.github/update-feed.json',
   ];
 
-  /// The unsigned feed of a self-hosted source, or GitHub's own (with jsDelivr
-  /// mirrors and releases.atom fallback) when no signed copy can be read.
-  /// Packages then come from that same source only.
-  Future<Object?> _plainFeed() async {
+  Version? _newestFeedVersion(Object decoded, String installedRaw) {
+    final policy = decoded is Map ? decoded : const {};
+    final updates = decoded is List ? decoded : policy['releases'];
+    if (updates is! List) return null;
+    Version? best;
+    for (final entry in updates.whereType<Map<String, dynamic>>()) {
+      final tag = entry['tag_name'];
+      if (tag is! String ||
+          !_tagPattern.hasMatch(tag) ||
+          !_matchesTagChannel(tag, installedRaw) ||
+          entry['draft'] == true ||
+          (!includePreviews && entry['prerelease'] == true)) {
+        continue;
+      }
+      final v = _parseVersion(tag);
+      if (best == null || v > best) best = v;
+    }
+    return best;
+  }
+
+  /// The unsigned feed of a self-hosted source, or GitHub's own (with Worker
+  /// proxy, jsDelivr mirrors, and releases.atom fallback) when no signed copy
+  /// can be read. Packages then come from that same source only.
+  Future<Object?> _plainFeed(String installedRaw) async {
     if (_customBaseUri != null) {
       final uri = _customUri('update-feed.json');
       final response = await _client
@@ -718,8 +739,17 @@ class ReleaseUpdates extends ChangeNotifier {
       });
     }
 
-    // Race jsDelivr mirrors concurrently (works directly in mainland China).
-    final done = Completer<Object?>();
+    // Race Worker proxy (60s cache) and jsDelivr mirrors concurrently. Keep a
+    // short grace window after the first answer so a fresher mirror beats a
+    // faster stale CDN cache.
+    final done = Completer<void>();
+    Timer? graceTimer;
+    Object? bestFeed;
+    Version? bestVersion;
+    void finish() {
+      if (!done.isCompleted) done.complete();
+    }
+
     Future<void> askMirror(String rawUrl) async {
       final uri = Uri.parse(rawUrl);
       final source = updateSource(uri);
@@ -738,7 +768,15 @@ class ReleaseUpdates extends ChangeNotifier {
           throw const FormatException('Invalid update feed format');
         }
         log('update_feed', {'source': source, 'result': 'unsigned'});
-        if (!done.isCompleted) done.complete(decoded);
+        if (!done.isCompleted) {
+          final v = _newestFeedVersion(decoded, installedRaw);
+          if (bestFeed == null ||
+              (v != null && (bestVersion == null || v > bestVersion!))) {
+            bestFeed = decoded;
+            bestVersion = v;
+          }
+          graceTimer ??= Timer(const Duration(milliseconds: 1500), finish);
+        }
       } catch (error) {
         lastError = error;
         log('update_feed_failed', {
@@ -748,13 +786,10 @@ class ReleaseUpdates extends ChangeNotifier {
       }
     }
 
-    unawaited(
-      Future.wait(_plainFeedMirrors.map(askMirror)).then((_) {
-        if (!done.isCompleted) done.complete(null);
-      }),
-    );
-    final mirrorResult = await done.future;
-    if (mirrorResult != null) return mirrorResult;
+    unawaited(Future.wait(_plainFeedMirrors.map(askMirror)).then((_) => finish()));
+    await done.future;
+    graceTimer?.cancel();
+    if (bestFeed != null) return bestFeed;
 
     if (sawNotFound) {
       final atomUri = Uri.https('github.com', '/$_repository/releases.atom');
