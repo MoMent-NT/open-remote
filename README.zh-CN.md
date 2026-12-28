@@ -32,7 +32,7 @@
 OpenRemote 是一款开源远程桌面软件，当前版本提供 Windows 和 Android 客户端。支持局域网免账号直连、内置无账号跨网配对与一次性远程协助（基于无服务器信令与 P2P 直连，无 TURN 中继）；如需中继或账号管理，也可自建服务器。
 
 > [!NOTE]
-> 本仓库基于上游 [pepedd864/open-remote](https://github.com/pepedd864/open-remote)（`Copyright (c) 2026 pepedd864`，GPL-3.0-only，见 [NOTICE](NOTICE)）修改并维护，修改日期 `2026-12-29`，当前发布版本 **`MF0.1.0-B`**。
+> 本仓库基于上游 [pepedd864/open-remote](https://github.com/pepedd864/open-remote)（`Copyright (c) 2026 pepedd864`，GPL-3.0-only，见 [NOTICE](NOTICE)）修改并维护，修改日期 `2026-12-29`，当前发布版本 **`MF0.1.1-B`**。
 > 主要新增：无账号跨网连接（8 位长期绑定码、设备绑定卡片、双向取消配对同步）、远程协助（9 位一次性临时共享码与权限管理，默认勾选剪贴板和音频）、桌面与移动端跨网界面重组，以及将更新检测与项目链接切换至本仓库。
 > OpenRemote 仍在积极开发，尚未发布 1.0。更新时请尽量让两端保持同一版本。界面支持简体中文和英文。
 
@@ -156,13 +156,13 @@ OpenRemote 是一款开源远程桌面软件，当前版本提供 Windows 和 An
 
 ### 安装
 
-当前发布版本 **`MF0.1.0-B`**，请从 [GitHub Releases](https://github.com/MoMent-NT/open-remote/releases/latest) 下载对应安装包：
+当前发布版本 **`MF0.1.1-B`**，请从 [GitHub Releases](https://github.com/MoMent-NT/open-remote/releases/latest) 下载对应安装包：
 
 - **Windows x64 免安装版**：`open-remote-windows-x64.zip`（解压后运行 `OpenRemote.exe`）
 - **Android arm64-v8a**：`open-remote-android.apk`（当前为 debug 签名）
 - **校验文件**：`SHA256SUMS.txt`
 
-对应源码可在 GitHub Releases 页面的 [`MF0.1.0-B`](https://github.com/MoMent-NT/open-remote/releases/tag/MF0.1.0-B) 标签下直接获取。应用内检查更新会优先读取 `.github/update-feed.json`，并在直连 GitHub 受阻时自动并发回退至 jsDelivr 镜像（`fastly` / `gcore` / `testingcf`）及 `releases.atom`，检测到新 `MF*` 版本后引导至 GitHub Releases 下载。
+对应源码可在 GitHub Releases 页面的 [`MF0.1.1-B`](https://github.com/MoMent-NT/open-remote/releases/tag/MF0.1.1-B) 标签下直接获取。应用内检查更新会优先读取 `.github/update-feed.json`，并在直连 GitHub 受阻时自动并发回退至 jsDelivr 镜像（`fastly` / `gcore` / `testingcf`）及 `releases.atom`，检测到新 `MF*` 版本后引导至 GitHub Releases 下载。
 
 Windows 端系统助手可用于操作锁屏和 UAC 弹窗；若使用自建或自行打包的安装程序，可按需选择是否安装。
 
@@ -222,6 +222,6 @@ flowchart LR
 
 ## 许可证
 
-OpenRemote 原创部分采用 [GNU 通用公共许可证第 3 版](LICENSE)（GPL-3.0-only），允许个人和商业使用、修改及分发。本仓库为基于上游 [pepedd864/open-remote](https://github.com/pepedd864/open-remote) 的修改版（修改日期 `2026-12-29`），分发时保留上游版权与 [NOTICE](NOTICE) 署名；分发二进制时可在 [GitHub Releases](https://github.com/MoMent-NT/open-remote/releases) 对应标签获取完整对应源码（`MF0.1.0-B`），详见[再分发检查清单](docs/open-source-release.md)。
+OpenRemote 原创部分采用 [GNU 通用公共许可证第 3 版](LICENSE)（GPL-3.0-only），允许个人和商业使用、修改及分发。本仓库为基于上游 [pepedd864/open-remote](https://github.com/pepedd864/open-remote) 的修改版（修改日期 `2026-12-29`），分发时保留上游版权与 [NOTICE](NOTICE) 署名；分发二进制时可在 [GitHub Releases](https://github.com/MoMent-NT/open-remote/releases) 对应标签获取完整对应源码（`MF0.1.1-B`），详见[再分发检查清单](docs/open-source-release.md)。
 
 应用使用系统字体，网页端包含精简版 Noto Sans SC，终端包含 JetBrains Mono（均采用 OFL-1.1 许可）。第三方组件沿用各自许可证，见 [THIRD_PARTY.md](THIRD_PARTY.md)。

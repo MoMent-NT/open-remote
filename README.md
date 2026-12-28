@@ -32,7 +32,7 @@
 OpenRemote is an open-source remote desktop, currently providing Windows and Android builds. It supports account-free LAN pairing as well as built-in cross-network pairing and one-time remote assistance (direct P2P via serverless signaling, no TURN relay); host your own server if you need a relay or account management.
 
 > [!NOTE]
-> This repository is a modified fork of [pepedd864/open-remote](https://github.com/pepedd864/open-remote) (`Copyright (c) 2026 pepedd864`, GPL-3.0-only; see [NOTICE](NOTICE)). Last modified: `2026-12-29`. Current release: **`MF0.1.0-B`**.
+> This repository is a modified fork of [pepedd864/open-remote](https://github.com/pepedd864/open-remote) (`Copyright (c) 2026 pepedd864`, GPL-3.0-only; see [NOTICE](NOTICE)). Last modified: `2026-12-29`. Current release: **`MF0.1.1-B`**.
 > Key additions include account-free cross-network pairing (8-digit long-term bind codes, binding card, and mutual unpair sync), remote assistance (9-digit one-time temporary share codes with permission controls defaulting to clipboard and audio), reorganized desktop and mobile cross-network UI, and update/issue links pointing to this repository.
 > OpenRemote is under active development and has not reached 1.0. Keep both devices on the same version where possible. The interface is available in English and Simplified Chinese.
 
@@ -169,13 +169,13 @@ Available features depend on both platforms and hardware. See [Platform support]
 
 ### Install
 
-Current release: **`MF0.1.0-B`**. Download packages from [GitHub Releases](https://github.com/MoMent-NT/open-remote/releases/latest):
+Current release: **`MF0.1.1-B`**. Download packages from [GitHub Releases](https://github.com/MoMent-NT/open-remote/releases/latest):
 
 - **Windows x64 portable**: `open-remote-windows-x64.zip` (extract and run `OpenRemote.exe`)
 - **Android arm64-v8a**: `open-remote-android.apk` (currently debug-signed)
 - **Checksums**: `SHA256SUMS.txt`
 
-Complete Corresponding Source for the release is available under the [`MF0.1.0-B`](https://github.com/MoMent-NT/open-remote/releases/tag/MF0.1.0-B) tag on GitHub Releases. In-app update checks read `.github/update-feed.json`, automatically falling back concurrently to jsDelivr mirrors (`fastly` / `gcore` / `testingcf`) and `releases.atom` when direct GitHub access is blocked, and direct users to GitHub Releases when a newer `MF*` build is available.
+Complete Corresponding Source for the release is available under the [`MF0.1.1-B`](https://github.com/MoMent-NT/open-remote/releases/tag/MF0.1.1-B) tag on GitHub Releases. In-app update checks read `.github/update-feed.json`, automatically falling back concurrently to jsDelivr mirrors (`fastly` / `gcore` / `testingcf`) and `releases.atom` when direct GitHub access is blocked, and direct users to GitHub Releases when a newer `MF*` build is available.
 
 On Windows, the system helper supports lock screen and UAC control when installed via an installer package.
 
