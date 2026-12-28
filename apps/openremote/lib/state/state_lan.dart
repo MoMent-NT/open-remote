@@ -16,14 +16,20 @@ extension LanState on AppState {
   bool lanOnly(String id) =>
       lan.paired.containsKey(id) && !hasAccountDevice(id);
 
-  /// Marks a device next to its name. Signed out, every device is on the LAN.
-  String? lanMark(S s, String id) => !loggedIn
-      ? null
-      : lanOnly(id)
-      ? s.lanOnly
-      : useLan(id)
-      ? s.lanUsable
-      : null;
+  bool useBlind(String id) => lan.paired[id]?.viaBlind == true && useLan(id);
+
+  /// 标出配对设备当前优先使用的连接方式。
+  String? lanMark(S s, String id) {
+    if (lan.blindEnabled) {
+      if (useLan(id)) {
+        return lan.paired[id]!.viaBlind ? s.blindRoute : s.lanUsable;
+      }
+      return lanOnly(id) ? s.pairedDevice : null;
+    }
+    if (!loggedIn) return null;
+    if (lanOnly(id)) return s.lanOnly;
+    return useLan(id) ? s.lanUsable : null;
+  }
   List<LanPeer> get nearby => [
     for (final p in lan.seen.values)
       if (p.desktop && !lan.paired.containsKey(p.id) && !hasAccountDevice(p.id))
@@ -78,7 +84,17 @@ extension LanState on AppState {
   void _startLan(SharedPreferences prefs) {
     if (!supportsLan || _disposed || _quitting) return;
     lan.prepare = (role, id) => unawaited(_prepareLan(role, id));
+    lan.prepareSharedHost = (peer) =>
+        unawaited(_prepareLan('host', peer.id, sharedHost: peer));
+    lan.prepareSharedFiles = (peer) =>
+        unawaited(_prepareLan('files', peer.id, sharedHost: peer));
     lan.serve = _serveLan;
+    lan.peerForgotten = (id) {
+      if (_toolRequest?.lanId == id) _answerHostTool(incomingTool, false);
+      if (_handoff?.id == id) _answerHandoff('deny');
+      _lanWorkers['terminal:$id']?.stop();
+      if (_controllingId == id) controllingId = null;
+    };
     lan.disconnected = _stopLanWorkers;
     lan.handoffEnded = (ref) {
       if (_handoff?.ref == ref) _answerHandoff('deny');
@@ -185,10 +201,10 @@ extension LanState on AppState {
     if (!_disposed && !_quitting) _notify();
   }
 
-  Future<void> _prepareLan(String role, String id) async {
+  Future<void> _prepareLan(String role, String id, {LanPeer? sharedHost}) async {
     final device = client.device;
     final token = lan.hostToken;
-    final pairing = lan.paired[id];
+    final pairing = sharedHost ?? lan.paired[id];
     final key = role == 'terminal' ? 'terminal:$id' : role;
     if (_disposed ||
         _quitting ||
@@ -204,7 +220,10 @@ extension LanState on AppState {
         !_disposed &&
         !_quitting &&
         lan.hostToken == token &&
-        identical(lan.paired[id], pairing);
+        (sharedHost == null
+            ? identical(lan.paired[id], pairing)
+            : (role == 'host' || (role == 'files' && lan.sharePermissions.files)) &&
+                lan.blindEnabled && lan.visible && lan.isSharedHost(sharedHost));
     try {
       if (role == 'host') {
         // A resident agent registers again only after the native host-clean
@@ -227,9 +246,30 @@ extension LanState on AppState {
           return;
         }
         _lanHost = h;
-        void ended() => _onHostEvent(h, const {'kind': 'ended'});
+        var answered = false;
+        void ended() {
+          if (identical(_lanHost, h) && sharedHost != null) lan.sharedHostEnded = null;
+          _onHostEvent(h, const {'kind': 'ended'});
+        }
+        if (sharedHost != null) {
+          lan.sharedHostEnded = (peer) {
+            if (!identical(peer, sharedHost) || !identical(_lanHost, h)) return;
+            _lanWorkers['files']?.stop();
+            ended();
+            unawaited(h.stop());
+          };
+        }
         h.events.listen(
-          (event) => _onHostEvent(h, event),
+          (event) {
+            if (sharedHost != null && event['kind'] == 'request') {
+              if (!valid() || answered || !HostService.canAcceptShare(event)) {
+                h.answer('deny', requestId: event['requestId'] as String?).ignore();
+                return;
+              }
+              answered = true;
+            }
+            _onHostEvent(h, event);
+          },
           onError: (Object _) => ended(),
           onDone: ended,
           cancelOnError: true,
@@ -266,6 +306,14 @@ extension LanState on AppState {
           if (e['kind'] == 'request') {
             if (!valid() || e['source'] != id || e['assist'] == true || e['account'] == true) {
               process.stop();
+              return;
+            }
+            if (sharedHost != null && role == 'files') {
+              if (e['mode'] == 'files' && e['verified'] == true) {
+                process.send({'kind': 'approval', 'mode': 'files'});
+              } else {
+                process.stop();
+              }
               return;
             }
             if (role == 'files' &&

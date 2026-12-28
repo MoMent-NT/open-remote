@@ -23,7 +23,7 @@ class _StatusOverlay extends StatelessWidget {
   final String deviceName;
   final RemotePhase phase;
   final String? error;
-  final VoidCallback onRetry;
+  final VoidCallback? onRetry;
   final String? retryLabel;
   final VoidCallback onExit;
   final VoidCallback? onCopyDiagnostics;
@@ -122,10 +122,10 @@ class _StatusOverlay extends StatelessWidget {
                   runSpacing: ORSpace.sm,
                   children: [
                     _ChipButton(label: s.exitSession, onTap: onExit),
-                    if (!signInExpired(error)) _ChipButton(
+                    if (onRetry != null && !signInExpired(error)) _ChipButton(
                       label: retryLabel ?? s.retry,
                       primary: true,
-                      onTap: onRetry,
+                      onTap: onRetry!,
                     ),
                   ],
                 ),

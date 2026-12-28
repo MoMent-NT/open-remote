@@ -7,8 +7,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:openremote_ui/openremote_ui.dart';
-import 'package:package_info_plus/package_info_plus.dart';
 
+import '../../app_version.dart';
 import '../../logging/export_tile.dart';
 import '../../strings.dart';
 import 'session_hint.dart';
@@ -49,7 +49,7 @@ class _StreamStallPopupState extends State<StreamStallPopup> {
     try {
       String? version;
       try {
-        final info = await PackageInfo.fromPlatform();
+        final info = await readAppPackageInfo();
         version = '${info.version}+${info.buildNumber}';
       } on MissingPluginException {
         // A version is optional when package metadata isn't available.

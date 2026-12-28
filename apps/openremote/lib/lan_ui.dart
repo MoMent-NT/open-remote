@@ -7,7 +7,10 @@ import 'dart:async';
 
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:openremote_native/openremote_native.dart' show ORRemote;
 import 'package:openremote_ui/openremote_ui.dart';
+
+import 'blind_pairing.dart' show BlindInvite, BlindSharePermissions;
 
 import 'chrome.dart' show ToolbarActions;
 import 'incoming.dart' show rootNavigatorKey;
@@ -17,6 +20,7 @@ import 'mock.dart';
 import 'pages/controlled.dart' show platformOf;
 import 'pages/qr_approval.dart' show canScanQr, openQrScanner;
 import 'qr_pairing_code.dart' show isPublicPairingAddress, maxQrPairingAddresses;
+import 'session_window.dart' show openSharedSession;
 import 'state.dart';
 import 'strings.dart';
 
@@ -83,7 +87,12 @@ void installLanDialogs(AppState state) {
       );
     }
   };
+  lan.shared = (peer, token) {
+    final context = rootNavigatorKey.currentState?.overlay?.context;
+    if (context != null) unawaited(openSharedSession(context, peer, token));
+  };
   lan.confirm = (peer, code, incoming) async {
+    final temporary = lan.confirmingShare;
     final nav = rootNavigatorKey.currentState;
     if (nav == null) return false;
     if (incoming && MacApp.supported) unawaited(MacApp.showIncomingRequest());
@@ -101,7 +110,7 @@ void installLanDialogs(AppState state) {
             builder: (ctx) {
               route = ModalRoute.of<bool>(ctx);
               return ORDialog(
-                title: s.lanCompare,
+                title: temporary ? s.blindShare : s.lanCompare,
                 width: 420,
                 closeTooltip: s.deny,
                 actions: [
@@ -111,7 +120,7 @@ void installLanDialogs(AppState state) {
                     onPressed: () => Navigator.pop(ctx, false),
                   ),
                   ORButton(
-                    label: s.lanMatch,
+                    label: temporary ? s.blindShareMatch : s.lanMatch,
                     onPressed: () => Navigator.pop(ctx, true),
                   ),
                 ],
@@ -127,7 +136,7 @@ void installLanDialogs(AppState state) {
                     ),
                     const SizedBox(height: ORSpace.sm),
                     Text(
-                      s.lanVerify,
+                      temporary ? s.blindCompare : s.lanVerify,
                       style: ctx.or.text.body,
                       textAlign: TextAlign.center,
                     ),
@@ -140,6 +149,9 @@ void installLanDialogs(AppState state) {
                       ),
                     ),
                     const SizedBox(height: ORSpace.lg),
+                    if (temporary)
+                      Text(s.blindShareScope, style: ctx.or.text.body, textAlign: TextAlign.center)
+                    else ...[
                     Text(
                       state.requireApproval ? s.lanPairApprovalHint : s.lanPairHint,
                       style: ctx.or.text.caption.copyWith(
@@ -155,12 +167,19 @@ void installLanDialogs(AppState state) {
                       textAlign: TextAlign.center,
                     ),
                     Text(
-                      s.lanSharingHint,
+                      lan.blindEnabled ? s.blindLanOnly : s.lanSharingHint,
                       style: ctx.or.text.caption.copyWith(
                         color: ctx.or.colors.textSecondary,
                       ),
                       textAlign: TextAlign.center,
                     ),
+                    if (lan.blindEnabled)
+                      Text(
+                        s.blindPermissions,
+                        style: ctx.or.text.caption,
+                        textAlign: TextAlign.center,
+                      ),
+                    ],
                   ],
                 ),
               );
@@ -212,6 +231,901 @@ class LanPublicRow extends StatelessWidget {
   }
 }
 
+class BlindSettingsRow extends StatelessWidget {
+  const BlindSettingsRow(this.lan, {super.key, this.icon});
+  final LanDirectory lan;
+  final IconData? icon;
+
+  Future<void> _change(BuildContext context, bool value) async {
+    if (await lan.setBlindEnabled(value)) return;
+    if (context.mounted) showOUToast(context, S.of(context).saveFailed);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = S.of(context);
+    final count = lan.paired.values.where((p) => p.blindOnline).length;
+    return ORListRow(
+      icon: icon,
+      plainIcon: icon != null,
+      title: s.blindTitle,
+      subtitle: !lan.blindEnabled
+          ? s.blindOff
+          : !lan.ready || lan.blindError == 'unavailable'
+          ? s.blindUnavailable
+          : s.blindStatus(count),
+      trailing: ORSwitch(
+        value: lan.blindEnabled,
+        onChanged: (value) => unawaited(_change(context, value)),
+      ),
+    );
+  }
+}
+
+Future<void> _showBlindInvite(BuildContext context, LanDirectory lan, {bool temporary = false}) async {
+  if (!lan.showBlindInvite(true, temporary: temporary)) return;
+  try {
+    await _untilPaired(
+      context,
+      builder: (ctx) {
+        final s = S.of(ctx), invite = lan.blindInvite;
+        return ORDialog(
+          title: temporary ? s.blindShare : s.blindInvite,
+          closeTooltip: s.close,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (invite != null) ...[
+                ORQrPlaceholder(
+                  size: 208,
+                  data: invite.link,
+                  expired: false,
+                  expiredLabel: s.refresh,
+                ),
+                const SizedBox(height: ORSpace.md),
+                SelectableText(invite.code, style: ctx.or.text.headline.copyWith(letterSpacing: 3)),
+                const SizedBox(height: ORSpace.sm),
+                Text(temporary ? s.blindShareHint : s.blindInviteHint, style: ctx.or.text.body),
+                if (temporary) Text(s.blindShareScope, style: ctx.or.text.body),
+                const SizedBox(height: ORSpace.md),
+                _CopyLink(invite.copyText, label: temporary ? s.blindCopyShare : null),
+              ] else if (lan.blindInviting)
+                const ORLoading(size: 20)
+              else if (lan.blindError case final reason?)
+                Text(s.lanFailureFor(reason), style: ctx.or.text.body)
+              else if (!lan.canInviteBlind || !lan.ready)
+                Text(s.blindUnavailable, style: ctx.or.text.body),
+            ],
+          ),
+        );
+      },
+    );
+  } finally {
+    lan.showBlindInvite(false);
+  }
+}
+
+String _normalizeBlindCodeInput(String raw) {
+  final trimmed = raw.trim();
+  if (RegExp(r'^[0-9\s]+$').hasMatch(trimmed)) {
+    return trimmed.replaceAll(RegExp(r'\s+'), '');
+  }
+  return trimmed;
+}
+
+String _formatShareCode(String code) => code.length == 9
+    ? '${code.substring(0, 3)} ${code.substring(3, 6)} ${code.substring(6)}'
+    : code;
+
+String _sharePermissionSummary(S s, BlindSharePermissions perms) {
+  final items = <String>[
+    if (perms.clipboard) s.blindPermClipboard,
+    if (perms.audio) s.blindPermAudio,
+    if (perms.files) s.blindPermFiles,
+    if (perms.microphone) s.blindPermMicrophone,
+    if (perms.gamepad) s.blindPermGamepad,
+  ];
+  return items.isEmpty
+      ? s.blindShareAllowedNone
+      : s.blindShareAllowedSummary(items.join('、'));
+}
+
+Future<void> _showSharePermissionsPopover(BuildContext anchor) =>
+    showOUPopover<void>(
+      anchor,
+      alignRight: true,
+      builder: (_) => const ORPopoverCard(
+        width: 264,
+        child: _SharePermissionsPopover(),
+      ),
+    );
+
+class _SharePermissionsPopover extends StatelessWidget {
+  const _SharePermissionsPopover();
+
+  @override
+  Widget build(BuildContext context) {
+    final s = S.of(context);
+    final t = context.or.text;
+    final c = context.or.colors;
+    final lan = AppScope.of(context).lan;
+    final perms = lan.sharePermissions;
+
+    Widget row(String label, bool value, ValueChanged<bool> onChanged) =>
+        ORPressable(
+          onTap: () => onChanged(!value),
+          semanticLabel: label,
+          builder: (context, _) => Padding(
+            padding: const EdgeInsets.symmetric(vertical: ORSpace.xs + 2),
+            child: Row(
+              children: [
+                SizedBox(
+                  width: 24,
+                  height: 24,
+                  child: ORCheckbox(value: value, onChanged: onChanged),
+                ),
+                const SizedBox(width: ORSpace.sm),
+                Expanded(child: Text(label, style: t.body)),
+              ],
+            ),
+          ),
+        );
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(s.blindShareManagePermissions, style: t.title),
+        const SizedBox(height: ORSpace.xs),
+        Text(
+          s.blindSharePermissionsHint,
+          style: t.caption.copyWith(color: c.textSecondary),
+        ),
+        const Padding(
+          padding: EdgeInsets.symmetric(vertical: ORSpace.sm),
+          child: ORDivider(),
+        ),
+        row(
+          s.blindPermClipboard,
+          perms.clipboard,
+          (v) => unawaited(lan.setSharePermissions(perms.copyWith(clipboard: v))),
+        ),
+        row(
+          s.blindPermAudio,
+          perms.audio,
+          (v) => unawaited(lan.setSharePermissions(perms.copyWith(audio: v))),
+        ),
+        row(
+          s.blindPermFiles,
+          perms.files,
+          (v) => unawaited(lan.setSharePermissions(perms.copyWith(files: v))),
+        ),
+        row(
+          s.blindPermMicrophone,
+          perms.microphone,
+          (v) =>
+              unawaited(lan.setSharePermissions(perms.copyWith(microphone: v))),
+        ),
+        row(
+          s.blindPermGamepad,
+          perms.gamepad,
+          (v) => unawaited(lan.setSharePermissions(perms.copyWith(gamepad: v))),
+        ),
+      ],
+    );
+  }
+}
+
+/// 「跨网连接 → 无账号跨网连接」卡片内容，桌面与手机共用。
+class _BlindAccountlessCards extends StatefulWidget {
+  const _BlindAccountlessCards();
+
+  @override
+  State<_BlindAccountlessCards> createState() => _BlindAccountlessCardsState();
+}
+
+class _BlindAccountlessCardsState extends State<_BlindAccountlessCards> {
+  final _bindController = TextEditingController();
+  String? _bindError;
+  bool _submitting = false;
+
+  @override
+  void dispose() {
+    _bindController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _openInvite() async {
+    final lan = AppScope.of(context).lan;
+    if (!lan.blindEnabled) {
+      final ok = await lan.setBlindEnabled(true);
+      if (!mounted || !ok) return;
+    }
+    if (lan.blindInviting && lan.question == null) {
+      lan.showBlindInvite(false);
+    }
+    if (!mounted) return;
+    await _showBlindInvite(context, lan, temporary: false);
+  }
+
+  Future<void> _submitBind() async {
+    if (_submitting) return;
+    final s = S.of(context);
+    final lan = AppScope.of(context).lan;
+    final normalized = _normalizeBlindCodeInput(_bindController.text);
+    final invitation = BlindInvite.parse(normalized);
+    if (invitation != null && invitation.temporary) {
+      setState(() => _bindError = s.blindBindOnlyError);
+      return;
+    }
+    if (invitation == null) {
+      setState(() => _bindError = s.blindBindInvalid);
+      return;
+    }
+    _submitting = true;
+    try {
+      if (!lan.blindEnabled) {
+        final ok = await lan.setBlindEnabled(true);
+        if (!mounted) return;
+        if (!ok) {
+          setState(() => _bindError = s.blindUnavailable);
+          return;
+        }
+      }
+      if (lan.blindInviting && lan.question == null) {
+        lan.showBlindInvite(false);
+      }
+      if (!lan.pairBlind(normalized, temporary: false)) {
+        if (mounted) {
+          setState(
+            () => _bindError = !lan.ready
+                ? s.blindUnavailable
+                : s.blindBindInvalid,
+          );
+        }
+        return;
+      }
+      if (mounted) {
+        _bindController.clear();
+        setState(() => _bindError = null);
+      }
+    } finally {
+      _submitting = false;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = S.of(context);
+    final m = context.or.metrics;
+    final t = context.or.text;
+    final c = context.or.colors;
+    final lan = AppScope.of(context).lan;
+    final cardPadding = m.isPhone
+        ? const EdgeInsets.all(ORSpace.lg)
+        : const EdgeInsets.all(ORSpace.xl);
+    final cardGap = m.isPhone ? ORSpace.lg : ORSpace.xl;
+    final canCreate =
+        ORRemote.supported &&
+        lan.ready &&
+        lan.visible &&
+        lan.pairing == null &&
+        lan.connecting.isEmpty &&
+        lan.question == null;
+    final canBind =
+        lan.ready && lan.pairing == null && lan.connecting.isEmpty;
+
+    final createCard = ORCard(
+      padding: cardPadding,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(s.blindInvite, style: t.title),
+          if (!ORRemote.supported) ...[
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: ORSpace.lg),
+              child: ORDivider(),
+            ),
+            Text(s.blindInviteHostUnsupported, style: t.label),
+          ] else ...[
+            const SizedBox(height: ORSpace.xs),
+            Text(s.blindInviteCardHint, style: t.label),
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: ORSpace.lg),
+              child: ORDivider(),
+            ),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: ORButton(
+                label: s.blindInvite,
+                icon: Icons.link,
+                onPressed: canCreate ? () => unawaited(_openInvite()) : null,
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+
+    final bindField = ORTextField(
+      controller: _bindController,
+      keyboardType: TextInputType.text,
+      placeholder: s.blindBindCode,
+      prefixIcon: Icons.link,
+      onChanged: (_) {
+        if (_bindError != null) setState(() => _bindError = null);
+      },
+      onSubmitted: (_) => unawaited(_submitBind()),
+    );
+    final bindButton = ORButton(
+      label: lan.blindPairing && !lan.confirmingShare
+          ? s.lanPairing
+          : s.blindBindAction,
+      expand: m.isPhone,
+      onPressed: canBind ? () => unawaited(_submitBind()) : null,
+    );
+
+    final bindCard = ORCard(
+      padding: cardPadding,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(child: Text(s.blindBindTitle, style: t.title)),
+              if (canScanQr)
+                ORIconButton(
+                  icon: ORIcons.scan,
+                  tooltip: s.scanQr,
+                  onPressed: () => openQrScanner(context),
+                ),
+            ],
+          ),
+          const SizedBox(height: ORSpace.xs),
+          Text(s.blindBindHint, style: t.label),
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: ORSpace.lg),
+            child: ORDivider(),
+          ),
+          if (m.isPhone)
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                bindField,
+                const SizedBox(height: ORSpace.md),
+                bindButton,
+              ],
+            )
+          else
+            Row(
+              children: [
+                Expanded(child: bindField),
+                const SizedBox(width: ORSpace.md),
+                bindButton,
+              ],
+            ),
+          if (_bindError case final error?) ...[
+            const SizedBox(height: ORSpace.sm),
+            Text(error, style: t.caption.copyWith(color: c.danger)),
+          ],
+        ],
+      ),
+    );
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        createCard,
+        SizedBox(height: cardGap),
+        bindCard,
+      ],
+    );
+  }
+}
+
+/// 桌面侧栏「跨网连接 → 无账号跨网连接」页面。
+class BlindPage extends StatelessWidget {
+  const BlindPage({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final s = S.of(context);
+    final m = context.or.metrics;
+    final t = context.or.text;
+    return ColoredBox(
+      color: context.or.pageBackground,
+      child: Column(
+        children: [
+          ORTopBar(
+            title: Text(s.blindTitle, style: t.headline),
+            actions: const [ToolbarActions()],
+          ),
+          Expanded(
+            child: ListView(
+              padding: EdgeInsets.fromLTRB(
+                m.pagePadding,
+                m.pagePadding,
+                m.pagePadding,
+                120,
+              ),
+              children: [
+                Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 980),
+                    child: const _BlindAccountlessCards(),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 「跨网连接 → 远程协助」卡片内容，桌面与手机共用。
+class _BlindAssistCards extends StatefulWidget {
+  const _BlindAssistCards();
+
+  @override
+  State<_BlindAssistCards> createState() => _BlindAssistCardsState();
+}
+
+class _BlindAssistCardsState extends State<_BlindAssistCards> {
+  final _partnerCode = TextEditingController();
+  bool _reveal = false;
+  bool _copied = false;
+  Timer? _copiedTimer;
+  String? _partnerError;
+  bool _autoRequested = false;
+  bool _ensureScheduled = false;
+  bool _submitting = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _scheduleEnsureShareCode();
+  }
+
+  @override
+  void dispose() {
+    _copiedTimer?.cancel();
+    _partnerCode.dispose();
+    super.dispose();
+  }
+
+  void _scheduleEnsureShareCode() {
+    if (_autoRequested || _ensureScheduled || !ORRemote.supported) return;
+    _ensureScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _ensureScheduled = false;
+      if (!mounted) return;
+      unawaited(_ensureShareCode());
+    });
+  }
+
+  Future<void> _ensureShareCode() async {
+    if (!mounted || _autoRequested || !ORRemote.supported) return;
+    final lan = AppScope.of(context).lan;
+    if (!lan.ready || !lan.visible) return;
+    if (lan.blindInviting && lan.blindInvite?.temporary == true) {
+      _autoRequested = true;
+      return;
+    }
+    if (lan.pairing != null || lan.connecting.isNotEmpty || lan.blindInviting) {
+      return;
+    }
+    _autoRequested = true;
+    if (!lan.blindEnabled) {
+      final ok = await lan.setBlindEnabled(true);
+      if (!mounted || !ok) return;
+    }
+    if (lan.canInviteBlind &&
+        !lan.blindInviting &&
+        lan.pairing == null &&
+        lan.connecting.isEmpty) {
+      lan.showBlindInvite(true, temporary: true);
+    }
+  }
+
+  Future<void> _refreshShareCode() async {
+    final lan = AppScope.of(context).lan;
+    if (!lan.blindEnabled) {
+      final ok = await lan.setBlindEnabled(true);
+      if (!mounted || !ok) return;
+    }
+    if (lan.blindInviting && lan.question == null) {
+      lan.showBlindInvite(false);
+    }
+    _autoRequested = true;
+    if (lan.canInviteBlind &&
+        lan.pairing == null &&
+        lan.connecting.isEmpty) {
+      lan.showBlindInvite(true, temporary: true);
+    }
+  }
+
+  Future<void> _copyShareCode(String code) async {
+    await Clipboard.setData(ClipboardData(text: code));
+    _copiedTimer?.cancel();
+    if (!mounted) return;
+    setState(() => _copied = true);
+    _copiedTimer = Timer(const Duration(seconds: 2), () {
+      if (mounted) setState(() => _copied = false);
+    });
+  }
+
+  Future<void> _connectPartner() async {
+    if (_submitting) return;
+    final s = S.of(context);
+    final lan = AppScope.of(context).lan;
+    final normalized = _normalizeBlindCodeInput(_partnerCode.text);
+    final invitation = BlindInvite.parse(normalized);
+    if (invitation == null || !invitation.temporary) {
+      setState(() => _partnerError = s.blindAssistOnlyError);
+      return;
+    }
+    _submitting = true;
+    try {
+      if (!lan.blindEnabled) {
+        final ok = await lan.setBlindEnabled(true);
+        if (!mounted) return;
+        if (!ok) {
+          setState(() => _partnerError = s.blindUnavailable);
+          return;
+        }
+      }
+      if (lan.blindInviting && lan.question == null) {
+        lan.showBlindInvite(false);
+      }
+      if (!lan.pairBlind(normalized, temporary: true)) {
+        if (mounted) {
+          setState(
+            () => _partnerError = !lan.ready
+                ? s.blindUnavailable
+                : s.blindAssistOnlyError,
+          );
+        }
+        return;
+      }
+      if (mounted) {
+        _partnerCode.clear();
+        setState(() => _partnerError = null);
+      }
+    } finally {
+      _submitting = false;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = S.of(context);
+    final m = context.or.metrics;
+    final t = context.or.text;
+    final c = context.or.colors;
+    final lan = AppScope.of(context).lan;
+    final cardPadding = m.isPhone
+        ? const EdgeInsets.all(ORSpace.lg)
+        : const EdgeInsets.all(ORSpace.xl);
+    final cardGap = m.isPhone ? ORSpace.lg : ORSpace.xl;
+    final invite = lan.blindInvite;
+    final shareCode = invite != null && invite.temporary ? invite.code : null;
+    final generating = lan.blindInviting && lan.confirmingShare && shareCode == null;
+    final codeDisplay = shareCode != null
+        ? (_reveal ? _formatShareCode(shareCode) : '••• ••• •••')
+        : generating
+        ? '••• ••• •••'
+        : '— — —';
+    final canRefresh =
+        ORRemote.supported &&
+        lan.ready &&
+        lan.visible &&
+        lan.pairing == null &&
+        lan.connecting.isEmpty &&
+        lan.question == null;
+    final canConnect =
+        lan.ready && lan.pairing == null && lan.connecting.isEmpty;
+
+    final thisDeviceCard = ORCard(
+      padding: cardPadding,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(s.blindAssistThisDevice, style: t.title),
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: ORSpace.lg),
+            child: ORDivider(),
+          ),
+          if (!ORRemote.supported)
+            Text(s.blindAssistHostUnsupported, style: t.label)
+          else ...[
+            Wrap(
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: ORSpace.md,
+              runSpacing: ORSpace.sm,
+              children: [
+                SelectableText(
+                  codeDisplay,
+                  style: t.display.copyWith(
+                    fontSize: 32,
+                    letterSpacing: 1,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+                ORIconButton(
+                  icon: _reveal ? AppIcons.visibility : AppIcons.visibilityOff,
+                  tooltip: _reveal ? s.hideCode : s.showCode,
+                  onPressed: shareCode == null
+                      ? null
+                      : () => setState(() => _reveal = !_reveal),
+                ),
+                ORIconButton(
+                  icon: AppIcons.refresh,
+                  tooltip: s.blindAssistRefreshCode,
+                  onPressed: canRefresh
+                      ? () => unawaited(_refreshShareCode())
+                      : null,
+                ),
+                Builder(
+                  builder: (anchor) => ORIconButton(
+                    key: const ValueKey('blind-assist-permissions-btn'),
+                    icon: AppIcons.settings,
+                    tooltip: s.blindShareManagePermissions,
+                    onPressed: () => unawaited(
+                      _showSharePermissionsPopover(anchor),
+                    ),
+                  ),
+                ),
+                ORButton(
+                  label: _copied ? s.copied : s.blindAssistCopyCode,
+                  icon: _copied ? AppIcons.check : AppIcons.copy,
+                  variant: ORButtonVariant.secondary,
+                  size: ORButtonSize.small,
+                  onPressed: shareCode == null
+                      ? null
+                      : () => unawaited(_copyShareCode(shareCode)),
+                ),
+              ],
+            ),
+            const SizedBox(height: ORSpace.md),
+            if (generating)
+              Text(s.blindAssistGenerating, style: t.caption)
+            else if (shareCode == null && lan.blindError != null)
+              Text(
+                s.lanFailureFor(lan.blindError),
+                style: t.caption.copyWith(color: c.danger),
+              )
+            else if (shareCode == null)
+              Text(s.blindAssistEmpty, style: t.caption)
+            else
+              Text(s.blindAssistCodeHint, style: t.caption),
+            const SizedBox(height: ORSpace.xs),
+            Text(
+              _sharePermissionSummary(s, lan.sharePermissions),
+              style: t.caption.copyWith(color: c.textSecondary),
+            ),
+          ],
+        ],
+      ),
+    );
+
+    final partnerField = ORTextField(
+      controller: _partnerCode,
+      keyboardType: TextInputType.text,
+      placeholder: s.blindAssistCodePlaceholder,
+      prefixIcon: AppIcons.dialpad,
+      onChanged: (_) {
+        if (_partnerError != null) {
+          setState(() => _partnerError = null);
+        }
+      },
+      onSubmitted: (_) => unawaited(_connectPartner()),
+    );
+    final partnerButton = ORButton(
+      label: lan.blindPairing && lan.confirmingShare
+          ? s.lanPairing
+          : s.connect,
+      expand: m.isPhone,
+      onPressed: canConnect
+          ? () => unawaited(_connectPartner())
+          : null,
+    );
+
+    final partnerCard = ORCard(
+      padding: cardPadding,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(child: Text(s.blindAssistPartnerTitle, style: t.title)),
+              if (canScanQr)
+                ORIconButton(
+                  icon: ORIcons.scan,
+                  tooltip: s.scanQr,
+                  onPressed: () => openQrScanner(context),
+                ),
+            ],
+          ),
+          const SizedBox(height: ORSpace.xs),
+          Text(s.blindAssistPartnerHint, style: t.label),
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: ORSpace.lg),
+            child: ORDivider(),
+          ),
+          if (m.isPhone)
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                partnerField,
+                const SizedBox(height: ORSpace.md),
+                partnerButton,
+              ],
+            )
+          else
+            Row(
+              children: [
+                Expanded(child: partnerField),
+                const SizedBox(width: ORSpace.md),
+                partnerButton,
+              ],
+            ),
+          if (_partnerError case final error?) ...[
+            const SizedBox(height: ORSpace.sm),
+            Text(error, style: t.caption.copyWith(color: c.danger)),
+          ],
+        ],
+      ),
+    );
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        thisDeviceCard,
+        SizedBox(height: cardGap),
+        partnerCard,
+      ],
+    );
+  }
+}
+
+/// 桌面侧栏「跨网连接 → 远程协助」页面。
+class BlindAssistPage extends StatelessWidget {
+  const BlindAssistPage({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final s = S.of(context);
+    final m = context.or.metrics;
+    final t = context.or.text;
+    return ColoredBox(
+      color: context.or.pageBackground,
+      child: Column(
+        children: [
+          ORTopBar(
+            title: Text(s.assist, style: t.headline),
+            actions: const [ToolbarActions()],
+          ),
+          Expanded(
+            child: ListView(
+              padding: EdgeInsets.fromLTRB(
+                m.pagePadding,
+                m.pagePadding,
+                m.pagePadding,
+                120,
+              ),
+              children: [
+                Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 980),
+                    child: const _BlindAssistCards(),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 打开手机端跨网连接页面，配对或共享完成后自动返回。
+Future<void> openBlindCrossNet(BuildContext context) =>
+    Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (ctx) => BlindTabPage(
+          onBack: () => Navigator.pop(ctx),
+          closeOnPaired: true,
+        ),
+      ),
+    );
+
+/// 手机端「跨网」标签页 / 独立页，拆分为「无账号跨网连接」和「远程协助」。
+class BlindTabPage extends StatefulWidget {
+  const BlindTabPage({super.key, this.onBack, this.closeOnPaired = false});
+  final VoidCallback? onBack;
+  final bool closeOnPaired;
+
+  @override
+  State<BlindTabPage> createState() => _BlindTabPageState();
+}
+
+class _BlindTabPageState extends State<BlindTabPage> {
+  bool _assist = false;
+  Set<String>? _initialPaired;
+  int? _initialShares;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = S.of(context);
+    final m = context.or.metrics;
+    final c = context.or.colors;
+    final lan = AppScope.of(context).lan;
+    if (widget.closeOnPaired) {
+      _initialPaired ??= lan.paired.keys.toSet();
+      _initialShares ??= lan.shareCount;
+      if (ModalRoute.isCurrentOf(context) == true &&
+          (lan.shareCount != _initialShares ||
+              lan.paired.keys.any((id) => !_initialPaired!.contains(id)))) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && ModalRoute.of(context)?.isCurrent == true) {
+            Navigator.of(context).pop();
+          }
+        });
+      }
+    }
+    final body = GestureDetector(
+      behavior: HitTestBehavior.translucent,
+      onTap: () => FocusScope.of(context).unfocus(),
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 860),
+          child: ListView(
+            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+            padding: EdgeInsets.fromLTRB(
+              m.pagePadding,
+              widget.onBack == null ? ORHeaderSize.homeInset : ORSpace.md,
+              m.pagePadding,
+              ORSpace.xl,
+            ),
+            children: [
+              ORSegmented<bool>(
+                segments: [
+                  ORSegment(value: false, label: s.blindTitle),
+                  ORSegment(value: true, label: s.assist),
+                ],
+                value: _assist,
+                onChanged: (value) => setState(() => _assist = value),
+              ),
+              const SizedBox(height: ORSpace.lg),
+              _assist
+                  ? const _BlindAssistCards()
+                  : const _BlindAccountlessCards(),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (widget.onBack != null) {
+      return Scaffold(
+        backgroundColor: c.background,
+        appBar: ORTopBar(
+          onBack: widget.onBack,
+          backTooltip: s.back,
+          title: Text(s.crossNetTitle),
+        ),
+        body: SafeArea(top: false, child: body),
+      );
+    }
+    return ORHomePage(
+      title: s.crossNetTitle,
+      child: body,
+    );
+  }
+}
+
 class LanBadge extends StatelessWidget {
   const LanBadge(this.label, {super.key});
   final String label;
@@ -240,10 +1154,11 @@ Future<void> _untilPaired(
   bool sheet = false,
 }) {
   final known = AppScope.of(context).lan.paired.keys.toSet();
+  final shares = AppScope.of(context).lan.shareCount;
   Widget content(BuildContext ctx) {
     final lan = AppScope.of(ctx).lan;
     if (ModalRoute.isCurrentOf(ctx) == true &&
-        lan.paired.keys.any((id) => !known.contains(id))) {
+        (lan.shareCount != shares || lan.paired.keys.any((id) => !known.contains(id)))) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (ctx.mounted && ModalRoute.of(ctx)?.isCurrent == true) {
           Navigator.of(ctx).pop();
@@ -402,7 +1317,8 @@ class _LanList extends StatelessWidget {
         lan.visible &&
         (lan.addresses.isNotEmpty || lan.publicAddresses.isNotEmpty);
     final connecting = lan.connecting, addressFailure = lan.addressFailure;
-    final canPair = lan.ready && lan.pairing == null && connecting.isEmpty;
+    final canPair = lan.ready && lan.pairing == null && connecting.isEmpty &&
+        !lan.blindInviting;
     final mobile = context.or.metrics.isMobileLayout || canScanQr;
     final rows = <Widget>[
       if (connecting.isNotEmpty)
@@ -750,7 +1666,8 @@ mixin _CopyState<T extends StatefulWidget> on State<T> {
 }
 
 class _CopyLink extends StatefulWidget {
-  const _CopyLink(this.link);
+  const _CopyLink(this.link, {this.label});
+  final String? label;
   final String link;
 
   @override
@@ -765,7 +1682,7 @@ class _CopyLinkState extends State<_CopyLink> with _CopyState {
   Widget build(BuildContext context) {
     final s = S.of(context);
     return ORButton(
-      label: _copied == null ? s.lanCopyLink : s.copied,
+      label: _copied == null ? widget.label ?? s.lanCopyLink : s.copied,
       icon: _copied == null ? ORIcons.copy : AppIcons.check,
       variant: ORButtonVariant.ghost,
       onPressed: () => unawaited(_copy()),
@@ -822,6 +1739,12 @@ Future<void> showLanAddress(BuildContext context, LanDirectory lan) {
               () => error = lan.pairing != null ? s.lanPairing : s.lanFailure,
             );
           } else if (!lan.addAddress(address)) {
+            if (address.trim().startsWith('openremote://blind') ||
+                address.trim().startsWith('openremote://share')) {
+              update(() => error = lan.blindEnabled
+                  ? s.blindInvalid : s.blindNeedsOrigin);
+              return;
+            }
             final public = isPublicPairingAddress(
               address.trim().split(':').first,
             );
@@ -888,7 +1811,8 @@ Widget? lanDeviceAction(
   if (paired == null && nearby == null) return null;
 
   final s = S.of(context);
-  final revoked = paired != null && nearby != null && !paired.trusted;
+  final revoked = paired != null && nearby != null &&
+      !paired.trusted && !paired.blindOnline;
   final (label, hint) = paired == null
       ? (
           lan.pairing == device.id ? s.lanPairing : s.lanPairTitle,
@@ -896,6 +1820,8 @@ Widget? lanDeviceAction(
         )
       : revoked
       ? (s.lanRemoveRevoked, s.lanPairRevoked)
+      : lan.blindEnabled
+      ? (s.lanForget, s.lanPaired)
       : (s.lanUnpair, g.loggedIn ? s.lanPaired : s.lanPairedHere);
 
   Future<void> unpair() async {

@@ -183,6 +183,12 @@ func dialWithRoute(ctx context.Context, origin, role string, options *websocket.
 	return nil, fmt.Errorf("信令连接失败，系统代理列表均不可用")
 }
 
+// Clients 返回用于访问信令站点的有序 HTTP 客户端。
+func Clients() ([]*http.Client, error) {
+	clients, _, err := signalHTTPClients()
+	return clients, err
+}
+
 // ServerError is an HTTP answer that refused the WebSocket upgrade.
 type ServerError struct {
 	Code   string // proto.ErrServerFull or proto.ErrServerUnavailable

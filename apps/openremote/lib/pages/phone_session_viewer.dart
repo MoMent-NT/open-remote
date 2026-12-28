@@ -127,18 +127,20 @@ extension _SessionViewer on _PhoneSessionPageState {
       _multiScreen.bind(viewer);
       _remoteWindows.bind(viewer);
       _unlock.bind(viewer);
-      _clipboard = SessionClipboard(
-        viewer,
-        active: () =>
-            mounted &&
-            _canControl &&
-            !_displays.busy &&
-            !_inPip &&
-            _phase == RemotePhase.streaming &&
-            (WidgetsBinding.instance.lifecycleState ??
-                    AppLifecycleState.resumed) ==
-                AppLifecycleState.resumed,
-      )..setSyncEnabled(_m.syncClipboard);
+      if (!t.temporary) {
+        _clipboard = SessionClipboard(
+          viewer,
+          active: () =>
+              mounted &&
+              _canControl &&
+              !_displays.busy &&
+              !_inPip &&
+              _phase == RemotePhase.streaming &&
+              (WidgetsBinding.instance.lifecycleState ??
+                      AppLifecycleState.resumed) ==
+                  AppLifecycleState.resumed,
+        )..setSyncEnabled(_m.syncClipboard);
+      }
       _syncMediaPause(force: true);
       unawaited(viewer.setSmooth(_m.smooth));
       _events = viewer.events.listen((event) {
@@ -205,7 +207,7 @@ extension _SessionViewer on _PhoneSessionPageState {
   }
 
   Future<void> _retryViewer({bool keepSwitching = false}) async {
-    if (_restartingViewer) return;
+    if (_restartingViewer || _remote?.temporary == true) return;
     _restartingViewer = true;
     _nativeDisplayNotice.dismiss();
     _hostReconnectTimer?.cancel();
@@ -252,7 +254,7 @@ extension _SessionViewer on _PhoneSessionPageState {
     _hostReconnectTimer?.cancel();
     _hostReconnectTimer = null;
     // Nobody is watching: reconnect on return instead of failing now.
-    _resumeRejoin = _inBackground && _remote?.isAssist == false;
+    _resumeRejoin = _inBackground && _remote?.isAssist == false && _remote?.temporary != true;
     unawaited(_events?.cancel());
     _events = null;
     if (_viewer case final viewer?) {
@@ -450,6 +452,29 @@ extension _SessionViewer on _PhoneSessionPageState {
         _hostReconnectAttempt = null;
         final grantedControl = e['mode'] == 'control';
         _controlGranted = grantedControl;
+        _audioAllowed = _remote?.temporary != true || e['audio'] == true;
+        _clipboardAllowed = _remote?.temporary != true || e['clipboard'] == true;
+        final currentViewer = _viewer;
+        if (currentViewer != null) {
+          currentViewer.setMuted(_viewerMuted);
+          if (_clipboardAllowed && _clipboard == null) {
+            _clipboard = SessionClipboard(
+              currentViewer,
+              active: () =>
+                  mounted &&
+                  _canControl &&
+                  !_displays.busy &&
+                  !_inPip &&
+                  _phase == RemotePhase.streaming &&
+                  (WidgetsBinding.instance.lifecycleState ??
+                          AppLifecycleState.resumed) ==
+                      AppLifecycleState.resumed,
+            )..setSyncEnabled(_m.syncClipboard);
+          } else if (!_clipboardAllowed && _clipboard != null) {
+            _clipboard?.close();
+            _clipboard = null;
+          }
+        }
         final wasSwitching = _switchingToControl;
         if (wasSwitching) _switchingWaitingApproval = false;
         if (!grantedControl && _remote?.mode == 'control') {
@@ -729,7 +754,8 @@ extension _SessionViewer on _PhoneSessionPageState {
         _decodeNotice.dismiss();
         _nativeDisplayNotice.dismiss();
         _stopSessionMicrophone();
-        if (_remote?.isAssist == false && _recovery.retry(e, background: _inBackground) &&
+        if (_remote?.temporary != true && _remote?.isAssist == false &&
+            _recovery.retry(e, background: _inBackground) &&
             (_manualReconnect || _recovery.active || e['errorCode'] != 'account_host_unavailable' || _hostReconnectAttempt == null)) {
           _releaseAllInput();
           _recovery.begin(_expireRecovery, first: _firstConnection);

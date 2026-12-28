@@ -26,6 +26,8 @@ func TestDirectOnlyFailureIsNamed(t *testing.T) {
 		{"no relay", sigproto.Message{ICEServers: []sigproto.ICEServer{stun}}, false, true},
 		{"relay offered", sigproto.Message{ICEServers: []sigproto.ICEServer{stun, turn}}, false, false},
 		{"lan", sigproto.Message{LAN: true}, false, false},
+		{"blind direct", sigproto.Message{LAN: true, Blind: true, ICEServers: []sigproto.ICEServer{stun}}, false, true},
+		{"blind relay", sigproto.Message{LAN: true, Blind: true, ICEServers: []sigproto.ICEServer{turn}}, false, false},
 		{"was connected", sigproto.Message{Mode: sigproto.ModeDisplay}, true, false},
 	} {
 		s := viewerSession{ctx: context.Background(), accepted: test.accepted, startupConnected: test.connected}

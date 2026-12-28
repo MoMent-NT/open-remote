@@ -14,7 +14,7 @@ import 'strings.dart';
 const licenseDisplayName = 'GPLv3';
 const attributionPhrase = 'Powered by OpenRemote';
 const attributionCopyright = 'Copyright (c) 2026 pepedd864';
-const sourceUrl = 'https://github.com/pepedd864/open-remote';
+const sourceUrl = 'https://github.com/MoMent-NT/open-remote';
 
 /// Flutter supplies its own package notices. Add bundled non-Dart dependencies.
 Stream<LicenseEntry> bundledLicenses() async* {

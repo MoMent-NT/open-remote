@@ -638,7 +638,7 @@ class _SessionPreviewPageState extends State<SessionPreviewPage>
       runSpacing: ORSpace.sm,
       children: [
         close,
-        if (!signInExpired(_coordinator.problem)) ORButton(
+        if (_coordinator.remote?.temporary != true && !signInExpired(_coordinator.problem)) ORButton(
           label: problem == null ? s.remoteDisplayReconnect : s.connectWithCode,
           size: ORButtonSize.small,
           onPressed: problem == null

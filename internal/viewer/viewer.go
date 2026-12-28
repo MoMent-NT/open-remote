@@ -531,7 +531,7 @@ func runWithCodecs(ctx context.Context, origin string, includeLoopback bool, cod
 	if err != nil {
 		return err
 	}
-	if accepted.LAN != lan {
+	if accepted.LAN != lan || accepted.Blind && (!lan || loopbackOnly) {
 		return fmt.Errorf("局域网授权不匹配")
 	}
 	if join.RelayOnly && !accepted.RelayOnly {

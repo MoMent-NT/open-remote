@@ -165,7 +165,7 @@ func officialChecksum(version, digest string) error {
 	if signedChecksum(context.Background(), &client, feedURLs, feedKey, version, digest) == nil {
 		return nil
 	}
-	return verifyChecksum(context.Background(), &client, "https://github.com/pepedd864/open-remote-releases/releases/download/v"+version+"/SHA256SUMS.txt", digest, 500*time.Millisecond)
+	return verifyChecksum(context.Background(), &client, "https://github.com/MoMent-NT/open-remote/releases/download/v"+version+"/SHA256SUMS.txt", digest, 500*time.Millisecond)
 }
 
 func privateArchive(src, dest string) error {

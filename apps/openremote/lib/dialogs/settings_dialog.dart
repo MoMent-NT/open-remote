@@ -16,7 +16,7 @@ import '../logging/export_tile.dart';
 import '../assist_dialogs.dart';
 import '../ctl/cli_installer.dart';
 import '../file_transfer/transfer_locations.dart';
-import '../lan_ui.dart' show LanPublicRow;
+import '../lan_ui.dart' show BlindSettingsRow, LanPublicRow;
 import '../macos_app.dart';
 import '../pages/keyboard_settings.dart';
 import '../pages/login.dart';
@@ -387,6 +387,7 @@ class _SettingsTabContent extends StatelessWidget {
       2 => const KeyboardSection(),
       3 => ORListGroup(
         children: [
+          if (g.supportsLan) BlindSettingsRow(g.lan),
           ORListRow(
             title: s.serverAddr,
             trailing: ORSelectField(

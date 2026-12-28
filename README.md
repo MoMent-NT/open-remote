@@ -9,8 +9,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/pepedd864/open-remote-releases/releases/latest"><img src="https://img.shields.io/github/v/release/pepedd864/open-remote-releases?label=release" alt="Latest release"></a>
-  <a href="https://github.com/pepedd864/open-remote/actions/workflows/ci.yml"><img src="https://github.com/pepedd864/open-remote/actions/workflows/ci.yml/badge.svg" alt="CI status"></a>
+  <a href="https://github.com/MoMent-NT/open-remote/releases/latest"><img src="https://img.shields.io/github/v/release/MoMent-NT/open-remote?label=release" alt="Latest release"></a>
+  <a href="https://github.com/MoMent-NT/open-remote/actions/workflows/ci.yml"><img src="https://github.com/MoMent-NT/open-remote/actions/workflows/ci.yml/badge.svg" alt="CI status"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--only-blue" alt="License: GPL-3.0-only"></a>
 </p>
 
@@ -19,26 +19,27 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/pepedd864/open-remote-releases/releases/latest">Download</a> ·
+  <a href="https://github.com/MoMent-NT/open-remote/releases/latest">Download</a> ·
+  <a href="#cross-network-connection-fork-additions">Cross-network</a> ·
   <a href="#getting-started">Getting started</a> ·
   <a href="docs/SELF_HOSTING.md">Self-hosting</a> ·
   <a href="docs/BUILD.md">Building</a> ·
   <a href="#contributing">Contributing</a>
 </p>
 
-<p align="center">QQ group (mainly in Chinese): <strong>1097100424</strong></p>
-
 ![The device page on a computer, with the same devices listed on a phone](assets/screenshots/en/hero.webp)
 
 OpenRemote is an open-source remote desktop for macOS, Windows, Linux, Android, iOS and the web. Devices on the same local or overlay network can pair and connect directly without an account; to reach computers across networks, host your own signaling and relay server.
 
 > [!NOTE]
+> This repository is a modified fork of [pepedd864/open-remote](https://github.com/pepedd864/open-remote) (`Copyright (c) 2026 pepedd864`, GPL-3.0-only; see [NOTICE](NOTICE)). Last modified: `2026-12-29`. Current release: **`MF0.1.0-B`**.
+> Key additions include account-free cross-network pairing (8-digit long-term bind codes, binding card, and mutual unpair sync), remote assistance (9-digit one-time temporary share codes with permission controls defaulting to clipboard and audio), reorganized desktop and mobile cross-network UI, and update/issue links pointing to this repository.
 > OpenRemote is under active development and has not reached 1.0. Keep both devices on the same version where possible. The interface is available in English and Simplified Chinese.
 
 > [!WARNING]
 > **Security notice: remote access gives the other side control of your computer. Read this before you start.**
 >
-> - **Download only from official channels.** Installers are published only at [open-remote-releases](https://github.com/pepedd864/open-remote-releases/releases/latest) and our official [CNB mirror](https://cnb.cool/openremote-app/open-remote-release/-/releases). Do not install copies forwarded in chat groups or file-sharing sites.
+> - **Download only from trusted channels.** Builds from this fork are published only at [MoMent-NT/open-remote Releases](https://github.com/MoMent-NT/open-remote/releases/latest). Verify downloads against the attached `SHA256SUMS.txt` and do not install copies forwarded in chat groups or file-sharing sites.
 > - **Always use HTTPS when self-hosting.** HTTP sends passwords and sign-in tokens in plain text; use it only for local debugging and never bypass the client's check.
 > - **Do not use a stranger's server.** The administrator can see accounts, devices and connection logs, and a malicious server could impersonate your devices.
 > - **Watch out for scams.** Anyone claiming to be support, police or a bank who asks you to install software, share a code or approve a pairing may be a scammer.
@@ -49,7 +50,7 @@ OpenRemote is an open-source remote desktop for macOS, Windows, Linux, Android, 
 <details>
 <summary><strong>安全提示（简体中文）</strong>：远程控制权限等于把电脑交给对方，使用前请先展开阅读</summary>
 <ul>
-<li><strong>只从官方渠道下载。</strong>安装包只在 <a href="https://github.com/pepedd864/open-remote-releases/releases/latest">open-remote-releases</a> 和官方国内镜像 <a href="https://cnb.cool/openremote-app/open-remote-release/-/releases">CNB</a> 发布，不要安装群文件、网盘或他人转发的副本。</li>
+<li><strong>只从可信渠道下载。</strong>本分支安装包只在 <a href="https://github.com/MoMent-NT/open-remote/releases/latest">MoMent-NT/open-remote Releases</a> 发布，请核对随附的 <code>SHA256SUMS.txt</code>，不要安装群文件、网盘或他人转发的副本。</li>
 <li><strong>自建服务必须使用 HTTPS。</strong>HTTP 会明文传输密码和登录凭证，仅用于本机调试，不要绕过客户端限制。</li>
 <li><strong>不要使用陌生人提供的服务器。</strong>服务器管理员可见账号、设备和连接记录，恶意服务器还可能冒充你的设备。</li>
 <li><strong>警惕远程诈骗。</strong>任何自称客服、警察或银行人员要求你安装软件、提供验证码或确认配对的，都可能是诈骗。</li>
@@ -89,6 +90,12 @@ OpenRemote is an open-source remote desktop for macOS, Windows, Linux, Android, 
 - Fully self-hostable accounts, signaling, relay and `/admin` web console with relay allow/blocklists, invite-only registration and user management.
 
 Available features depend on both platforms and hardware. See [Platform support](#platform-support).
+
+### Cross-network connection (fork additions)
+
+- **Account-free cross-network pairing**: pair devices across networks using 8-digit long-term bind codes (5-minute TTL, single-use redemption), with a dedicated binding card, mutual unpair synchronization and LAN-first routing.
+- **Remote assistance**: share access with 9-digit one-time temporary share codes (10-minute TTL, discarded after use and never saved to the paired device list); desktop builds include a permissions gear icon next to the code, defaulting to clipboard and audio enabled.
+- Uses the built-in serverless signaling endpoint `https://openremote.m2nt.xyz` (Cloudflare Worker, short codes and signaling only, direct P2P preferred, no TURN relay).
 
 ## Screenshots
 
@@ -168,16 +175,15 @@ Available features depend on both platforms and hardware. See [Platform support]
 
 ### Install
 
-Download installers from [GitHub Releases](https://github.com/pepedd864/open-remote-releases/releases/latest); in-app updates automatically select a working mirror. If GitHub is slow from mainland China, use our official [CNB mirror](https://cnb.cool/openremote-app/open-remote-release/-/releases): [Windows installer](https://cnb.cool/openremote-app/open-remote-release/-/releases/latest/download/open-remote-windows-x64-setup.exe) · [macOS DMG](https://cnb.cool/openremote-app/open-remote-release/-/releases/latest/download/open-remote-macos-arm64.dmg) · [Linux deb](https://cnb.cool/openremote-app/open-remote-release/-/releases/latest/download/open-remote-linux-x64.deb) · [Android APK](https://cnb.cool/openremote-app/open-remote-release/-/releases/latest/download/open-remote-android.apk).
+Current release: **`MF0.1.0-B`**. Download packages from [GitHub Releases](https://github.com/MoMent-NT/open-remote/releases/latest):
 
-On macOS, you can also install via Homebrew:
+- **Windows x64 portable**: `open-remote-windows-x64.zip` (extract and run `OpenRemote.exe`)
+- **Android arm64-v8a**: `open-remote-android.apk` (currently debug-signed)
+- **Checksums**: `SHA256SUMS.txt`
 
-```sh
-brew tap pepedd864/open-remote https://github.com/pepedd864/open-remote-releases.git
-brew install --cask open-remote
-```
+Complete Corresponding Source for the release is available under the [`MF0.1.0-B`](https://github.com/MoMent-NT/open-remote/releases/tag/MF0.1.0-B) tag on GitHub Releases. In-app update checks read `.github/update-feed.json` from this repository (with a fallback to `releases.atom`) and direct users to GitHub Releases when a newer `MF*` build is available.
 
-The Windows installer requests administrator approval and installs the system helper by default (for lock screen and UAC control); clear the checkbox if you prefer not to install it.
+On Windows, the system helper supports lock screen and UAC control when installed via an installer package.
 
 ### Connect
 
@@ -226,6 +232,6 @@ Issues, ideas and pull requests are welcome—please read [CONTRIBUTING.md](CONT
 
 ## License
 
-The original portions of OpenRemote are licensed under the [GNU General Public License, version 3 only](LICENSE) (GPL-3.0-only), permitting personal and commercial use, modification and redistribution. Preserve copyright and [NOTICE](NOTICE) attributions and provide Corresponding Source when distributing binaries; see the [redistribution checklist](docs/open-source-release.md).
+The original portions of OpenRemote are licensed under the [GNU General Public License, version 3 only](LICENSE) (GPL-3.0-only), permitting personal and commercial use, modification and redistribution. This repository is a modified fork of [pepedd864/open-remote](https://github.com/pepedd864/open-remote) (modified `2026-12-29`). Preserve upstream copyright and [NOTICE](NOTICE) attributions; complete Corresponding Source for binary releases is published alongside each tag on [GitHub Releases](https://github.com/MoMent-NT/open-remote/releases) (starting with `MF0.1.0-B`). See the [redistribution checklist](docs/open-source-release.md).
 
 The apps use system fonts; the web client bundles a subsetted Noto Sans SC and the terminal bundles JetBrains Mono (both OFL-1.1). Third-party components retain their own licenses; see [THIRD_PARTY.md](THIRD_PARTY.md).

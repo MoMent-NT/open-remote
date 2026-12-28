@@ -374,7 +374,7 @@ void main() {
         findsOneWidget,
       );
       const expectedUrl =
-          'https://github.com/pepedd864/open-remote-releases/releases/tag/v0.2.0';
+          'https://github.com/MoMent-NT/open-remote/releases/tag/v0.2.0';
       expect(find.text('前往发布页'), findsOneWidget);
       expect(find.byType(LinearProgressIndicator), findsNothing);
 
@@ -540,7 +540,7 @@ void main() {
       await tester.pumpAndSettle();
 
       const expectedUrl =
-          'https://github.com/pepedd864/open-remote-releases/releases/tag/v0.2.0';
+          'https://github.com/MoMent-NT/open-remote/releases/tag/v0.2.0';
       expect(find.text('发现新版本 v0.2.0'), findsOneWidget);
       expect(find.text('Linux'), findsOneWidget);
       expect(
@@ -722,7 +722,7 @@ void main() {
       await tester.pumpAndSettle();
 
       const expectedUrl =
-          'https://github.com/pepedd864/open-remote-releases/releases/tag/v0.2.0';
+          'https://github.com/MoMent-NT/open-remote/releases/tag/v0.2.0';
       expect(find.text('Home'), findsNothing);
       expect(find.text('必须升级'), findsOneWidget);
       expect(find.text('前往发布页'), findsOneWidget);

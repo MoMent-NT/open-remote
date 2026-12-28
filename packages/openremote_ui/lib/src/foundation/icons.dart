@@ -17,6 +17,8 @@ abstract final class ORTabIcons {
   static const IconData assistSelected = CupertinoIcons.person_2_fill;
   static const IconData account = CupertinoIcons.person;
   static const IconData accountSelected = CupertinoIcons.person_fill;
+  static const IconData crossNet = CupertinoIcons.globe;
+  static const IconData crossNetSelected = CupertinoIcons.globe;
 }
 
 /// Marks the mobile and desktop Device Center subtrees where thin Material

@@ -59,6 +59,32 @@ class _QrApprovalPageState extends State<QrApprovalPage> {
     final s = S.of(context);
     final g = AppScope.of(context);
     final uri = Uri.tryParse(raw);
+    if (uri != null && uri.scheme == 'openremote' &&
+        (uri.host == 'share' || uri.host == 'blind') ||
+        RegExp(r'^[0-9]{9}$').hasMatch(raw)) {
+      if (!g.supportsLan || !g.lan.ready) {
+        setState(() => _error = s.blindUnavailable);
+        return;
+      }
+      if (!g.lan.blindEnabled) {
+        final ok = await g.lan.setBlindEnabled(true);
+        if (!mounted) return;
+        if (!ok) {
+          setState(() => _error = s.blindUnavailable);
+          return;
+        }
+      }
+      if (g.lan.blindInviting && g.lan.question == null) {
+        g.lan.showBlindInvite(false);
+      }
+      if (!g.lan.pairBlind(raw)) {
+        setState(() => _error = !g.lan.ready ? s.blindUnavailable : s.blindInvalid);
+        return;
+      }
+      _busy = true;
+      Navigator.of(context).pop();
+      return;
+    }
     if (uri != null && uri.scheme == 'openremote' && uri.host == 'lan') {
       if (!g.supportsLan || !g.lan.ready) {
         setState(() => _error = s.lanFailure);

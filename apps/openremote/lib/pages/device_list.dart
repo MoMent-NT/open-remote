@@ -22,11 +22,13 @@ class DeviceListPage extends StatelessWidget {
     required this.onOpen,
     required this.onOpenControlled,
     this.onOpenAll,
+    this.onOpenCrossNet,
   });
 
   final ValueChanged<MockDevice> onOpen;
   final VoidCallback onOpenControlled;
   final VoidCallback? onOpenAll;
+  final VoidCallback? onOpenCrossNet;
 
   @override
   Widget build(BuildContext context) {
@@ -201,13 +203,28 @@ class DeviceListPage extends StatelessWidget {
                           const SizedBox(height: ORSpace.sm),
                         ],
                         Center(
-                          child: ConstrainedBox(
-                            constraints: const BoxConstraints(minHeight: 48),
-                            child: ORButton(
-                              label: s.lanPairTitle,
-                              variant: ORButtonVariant.ghost,
-                              onPressed: () => showLanPairing(context),
-                            ),
+                          child: Wrap(
+                            alignment: WrapAlignment.center,
+                            spacing: ORSpace.sm,
+                            runSpacing: ORSpace.xs,
+                            children: [
+                              ConstrainedBox(
+                                constraints: const BoxConstraints(minHeight: 48),
+                                child: ORButton(
+                                  label: s.lanPairTitle,
+                                  variant: ORButtonVariant.ghost,
+                                  onPressed: () => showLanPairing(context),
+                                ),
+                              ),
+                              ConstrainedBox(
+                                constraints: const BoxConstraints(minHeight: 48),
+                                child: ORButton(
+                                  label: s.crossNetTitle,
+                                  variant: ORButtonVariant.ghost,
+                                  onPressed: onOpenCrossNet ?? () => openBlindCrossNet(context),
+                                ),
+                              ),
+                            ],
                           ),
                         ),
                       ],

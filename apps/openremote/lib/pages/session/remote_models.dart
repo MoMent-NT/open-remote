@@ -247,6 +247,8 @@ class RemoteTarget {
   const RemoteTarget({
     required this.server,
     this.resolveServer,
+    this.temporary = false,
+    this.allowFiles = false,
     required this.token,
     required this.source,
     this.target = '',
@@ -264,6 +266,8 @@ class RemoteTarget {
 
   final String server;
   final String Function()? resolveServer;
+  final bool temporary;
+  final bool allowFiles;
   final String token;
 
   /// Latest server origin for reconnects (follows LAN bridge origin rebinds
@@ -291,7 +295,7 @@ class RemoteTarget {
   final String? unlockOwner;
 
   bool get isLan =>
-      token.startsWith('lan:') && server.startsWith('http://127.0.0.1:');
+      (temporary || token.startsWith('lan:')) && server.startsWith('http://127.0.0.1:');
   bool get isAssist => assistTarget != null && assistTarget!.isNotEmpty;
 
   /// For connection status text only. The host uses the broker's verdict.
@@ -325,6 +329,7 @@ class RemoteTarget {
       relayOnly: a['relayOnly'] == true,
       platform: a['remotePlatform'] as String?,
       unlockOwner: a['unlockOwner'] as String?,
+      allowFiles: a['allowFiles'] == true,
     );
   }
 
@@ -341,6 +346,8 @@ class RemoteTarget {
     relayOnly: relayOnly,
     platform: platform,
     unlockOwner: unlockOwner,
+    temporary: temporary,
+    allowFiles: allowFiles,
   );
 
   RemoteTarget withVerificationCode(String code, {required bool save}) =>
@@ -357,6 +364,8 @@ class RemoteTarget {
         relayOnly: relayOnly,
         platform: platform,
         unlockOwner: unlockOwner,
+        temporary: temporary,
+        allowFiles: allowFiles,
       );
 
   Map<String, Object> toArguments() => {
@@ -372,6 +381,7 @@ class RemoteTarget {
     if (saveFavoriteCode) 'saveFavoriteCode': true,
     'remoteMode': mode,
     if (relayOnly) 'relayOnly': true,
+    if (allowFiles) 'allowFiles': true,
     'remotePlatform': ?platform,
     'unlockOwner': ?unlockOwner,
     if (launchApp case final app?)

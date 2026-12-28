@@ -32,6 +32,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/pepedd864/open-remote/internal/blindsignal"
 	"github.com/pepedd864/open-remote/internal/devicetools"
 	"github.com/pepedd864/open-remote/internal/signal/proto"
 	"github.com/wlynxg/anet"
@@ -59,6 +60,17 @@ type Device struct {
 	Pin      string `json:"pin,omitempty"`
 }
 
+type RevokedPeer struct {
+	ID       string `json:"id"`
+	Pin      string `json:"pin"`
+	Platform string `json:"platform,omitempty"`
+	Room     string `json:"blindRoom,omitempty"`
+}
+
+func (r RevokedPeer) valid() bool {
+	return validID.MatchString(r.ID) && validKey.MatchString(r.Pin) && (r.Room == "" || validKey.MatchString(r.Room))
+}
+
 func (d Device) valid() bool {
 	if !validID.MatchString(d.ID) || strings.TrimSpace(d.Name) == "" || len(d.Name) > 256 || strings.ContainsAny(d.Name, "\r\n\x00") {
 		return false
@@ -78,21 +90,35 @@ type command struct {
 	Kind      string                    `json:"kind"`
 	Device    Device                    `json:"device"`
 	Peers     []Device                  `json:"peers"`
+	Revoked   []RevokedPeer             `json:"revoked,omitempty"`
 	Seed      string                    `json:"seed"`
 	Cert      []byte                    `json:"certificate"`
 	Host      bool                      `json:"host"`
 	Visible   bool                      `json:"visible"`
 	Address   string                    `json:"address"`
+	Addresses []string                  `json:"addresses,omitempty"`
 	ID        string                    `json:"id"`
 	Allow     bool                      `json:"allow"`
 	Routed    bool                      `json:"routed"`
 	Public    bool                      `json:"public"`
+	Code      string                    `json:"code"`
+	Temporary bool                      `json:"temporary"`
 	Ticket    string                    `json:"ticket"`
+	// BlindOrigin 是跨网信令站点地址，为空表示关闭。
+	BlindOrigin      string            `json:"blindOrigin"`
+	BlindRooms       map[string]string `json:"blindRooms"`
+	SharePermissions *SharePermissions `json:"sharePermissions,omitempty"`
 }
 type event map[string]any
 type identity struct {
 	Device
 	token string
+}
+type revokedPeer struct {
+	RevokedPeer
+	ctx    context.Context
+	cancel context.CancelFunc
+	active bool // whether blindRevoke goroutine is currently attached for current blind session
 }
 type node struct {
 	replies    map[string]chan json.RawMessage
@@ -104,6 +130,7 @@ type node struct {
 	address    map[string]string
 	seenAt     map[string]time.Time
 	peers      map[string]identity
+	revoked    map[string]*revokedPeer
 	visible    bool
 	refused    map[string]time.Time // by address, since a key is free to change
 	active     map[net.Conn]string
@@ -122,6 +149,7 @@ type node struct {
 	routable   func(net.IP) bool
 	internet   func(net.IP) bool
 	public     publicGate
+	blind      blindState
 }
 
 func token() string          { b := make([]byte, 30); rand.Read(b); return "lan:" + hex.EncodeToString(b) }
@@ -142,6 +170,7 @@ func newNode(ctx context.Context, cmd command, send func(event)) (*node, error) 
 		address:  make(map[string]string),
 		seenAt:   make(map[string]time.Time),
 		peers:    make(map[string]identity),
+		revoked:  make(map[string]*revokedPeer),
 		active:   make(map[net.Conn]string),
 		pending:  make(map[string]chan bool),
 		pairSlot: make(chan struct{}, 1),
@@ -183,12 +212,28 @@ func newNode(ctx context.Context, cmd command, send func(event)) (*node, error) 
 		n.cert = tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
 		n.self.Pin = hex.EncodeToString(key.Public().(ed25519.PublicKey))
 	}
+	sharePerms := defaultSharePermissions()
+	if cmd.SharePermissions != nil {
+		sharePerms = *cmd.SharePermissions
+	}
+	n.blind = blindState{links: make(map[string]*blindLink), host: cmd.Host && hostPlatform(n.self.Platform), sharePerms: sharePerms}
 	for _, role := range []string{"host", "files", "terminal"} {
 		n.workers[role] = make(chan *worker)
 	}
 	for _, d := range cmd.Peers {
 		if d.valid() && d.ID != n.self.ID && validKey.MatchString(d.Pin) {
 			n.peers[d.ID] = identity{d, token()}
+			if room := cmd.BlindRooms[d.ID]; validKey.MatchString(room) {
+				n.blind.links[d.ID] = &blindLink{room: room}
+			}
+		}
+	}
+	for _, r := range cmd.Revoked {
+		if r.valid() && r.ID != n.self.ID && r.Pin != n.self.Pin {
+			if _, paired := n.peers[r.ID]; !paired {
+				ctx, cancel := context.WithCancel(n.ctx)
+				n.revoked[r.ID] = &revokedPeer{RevokedPeer: r, ctx: ctx, cancel: cancel}
+			}
 		}
 	}
 	return n, nil
@@ -263,15 +308,32 @@ func (n *node) paused(host string) bool {
 	at, ok := n.refused[host]
 	return ok && time.Since(at) < refusalPause
 }
-func (n *node) forget(id string) {
-	n.mu.Lock()
+func (n *node) clearPeerLocked(id string, keep *wire) (peer identity, ok bool, addr string, link *blindLink, room string) {
+	if s := n.blind.share; s != nil && s.peer.ID == id {
+		s.cancel()
+	}
+	peer, ok = n.peers[id]
+	addr = n.address[id]
+	link = n.blind.links[id]
+	if link != nil {
+		room = link.room
+	}
 	delete(n.peers, id)
 	delete(n.automatic, id)
 	delete(n.terminals, id)
 	delete(n.address, id)
 	delete(n.seenAt, id)
+	delete(n.blind.links, id)
+	if link != nil {
+		if keep != nil {
+			link.presence = nil
+		} else {
+			link.stop()
+			link = nil
+		}
+	}
 	for c, k := range n.active {
-		if k == id {
+		if k == id && !(keep != nil && c == keep.Conn) {
 			delete(n.active, c)
 			c.Close()
 		}
@@ -282,8 +344,153 @@ func (n *node) forget(id string) {
 		default:
 		}
 	}
+	return peer, ok, addr, link, room
+}
+
+func (n *node) forget(id string, addresses ...string) {
+	n.mu.Lock()
+	var presence *wire
+	if l := n.blind.links[id]; l != nil {
+		presence = l.presence
+	}
+	p, ok, addr, link, room := n.clearPeerLocked(id, presence)
+	var r *revokedPeer
+	var addrs []string
+	if ok {
+		if old := n.revoked[id]; old != nil {
+			old.cancel()
+			delete(n.revoked, id)
+		}
+		ctx, cancel := context.WithCancel(n.ctx)
+		r = &revokedPeer{
+			RevokedPeer: RevokedPeer{ID: p.ID, Pin: p.Pin, Platform: p.Platform, Room: room},
+			ctx:         ctx,
+			cancel:      cancel,
+		}
+		n.revoked[id] = r
+		seen := make(map[string]bool)
+		addAddr := func(a string) {
+			a = strings.TrimSpace(a)
+			if a != "" && !seen[a] {
+				seen[a] = true
+				addrs = append(addrs, a)
+			}
+		}
+		addAddr(addr)
+		for _, a := range addresses {
+			addAddr(a)
+		}
+	}
 	n.mu.Unlock()
 	n.emit(event{"kind": "forgot", "id": id})
+	if ok {
+		go n.notifyUnpair(r, presence, link, addrs)
+	}
+}
+
+func (n *node) forgetRemote(id, pin, room string, keep *wire) (bool, *blindLink) {
+	n.mu.Lock()
+	p, ok := n.peers[id]
+	if !ok || p.Pin != pin {
+		n.mu.Unlock()
+		return false, nil
+	}
+	if room != "" {
+		if l := n.blind.links[id]; l != nil && l.room != "" && l.room != room {
+			n.mu.Unlock()
+			return false, nil
+		}
+	}
+	_, _, _, link, _ := n.clearPeerLocked(id, keep)
+	if r := n.revoked[id]; r != nil {
+		r.cancel()
+		delete(n.revoked, id)
+	}
+	n.mu.Unlock()
+	n.emit(event{"kind": "unpaired", "id": id, "token": p.token})
+	return true, link
+}
+
+func (n *node) isRevoked(id, pin string) bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	r := n.revoked[id]
+	return r != nil && r.Pin == pin
+}
+
+func (n *node) finishRevoke(r *revokedPeer) {
+	n.mu.Lock()
+	if n.revoked[r.ID] != r {
+		n.mu.Unlock()
+		return
+	}
+	delete(n.revoked, r.ID)
+	r.cancel()
+	n.mu.Unlock()
+	n.emit(event{"kind": "revoked-done", "id": r.ID, "pin": r.Pin})
+}
+
+func (n *node) markRevokedDelivered(id, pin string) {
+	n.mu.Lock()
+	r := n.revoked[id]
+	if r == nil || r.Pin != pin {
+		n.mu.Unlock()
+		return
+	}
+	delete(n.revoked, id)
+	r.cancel()
+	n.mu.Unlock()
+	n.emit(event{"kind": "revoked-done", "id": r.ID, "pin": r.Pin})
+}
+
+func (n *node) notifyUnpair(r *revokedPeer, presence *wire, link *blindLink, addrs []string) {
+	delivered := false
+	if presence != nil && link != nil {
+		if presence.write(hello{Kind: "unpair", Device: n.self, Target: r.ID, Room: r.Room}) == nil {
+			timer := time.NewTimer(4 * time.Second)
+			select {
+			case <-link.unpairAck:
+				delivered = true
+			case <-r.ctx.Done():
+			case <-timer.C:
+			}
+			timer.Stop()
+		}
+		link.stop()
+		presence.Close()
+	}
+	if !delivered && r.ctx.Err() == nil {
+		for _, addr := range addrs {
+			if delivered || r.ctx.Err() != nil {
+				break
+			}
+			_ = n.dial(addr, true, func(w *wire) error {
+				if w.pin != r.Pin {
+					return errDenied
+				}
+				if err := w.write(hello{Kind: "unpair", Device: n.self, Target: r.ID, Room: r.Room}); err != nil {
+					return err
+				}
+				w.SetReadDeadline(time.Now().Add(3 * time.Second))
+				var reply hello
+				if err := w.read(&reply); err == nil && reply.Kind == "unpaired" {
+					delivered = true
+				}
+				return nil
+			})
+		}
+	}
+	if delivered {
+		n.finishRevoke(r)
+		return
+	}
+	if r.ctx.Err() == nil && r.Room != "" {
+		n.mu.Lock()
+		if n.revoked[r.ID] == r && n.blind.site != nil {
+			n.startRevokeLocked(r)
+		}
+		n.mu.Unlock()
+	}
 }
 func (n *node) runConn(c *tls.Conn, wait time.Duration, fn func(*wire) error) error {
 	defer c.Close()
@@ -349,8 +556,13 @@ func (n *node) dial(address string, routed bool, fn func(*wire) error) error {
 
 type wire struct {
 	*tls.Conn
-	scan *bufio.Scanner
-	pin  string
+	share     *oneTimeShare
+	temporary bool
+	blindCtx  context.Context
+	site      *blindsignal.Site
+	writeMu   sync.Mutex
+	scan      *bufio.Scanner
+	pin       string
 }
 
 func (w *wire) read(dst any) error {
@@ -363,8 +575,18 @@ func (w *wire) read(dst any) error {
 	return json.Unmarshal(w.scan.Bytes(), dst)
 }
 func (w *wire) write(v any) error {
+	w.writeMu.Lock()
+	defer w.writeMu.Unlock()
 	w.SetWriteDeadline(time.Now().Add(5 * time.Second))
 	return json.NewEncoder(w).Encode(v)
+}
+
+// waitClose waits briefly for the peer to observe our final reply and close
+// the stream, avoiding racing an immediate CloseNow against in-flight frames.
+func (w *wire) waitClose(wait time.Duration) {
+	w.SetReadDeadline(time.Now().Add(wait))
+	var sink json.RawMessage
+	_ = w.read(&sink)
 }
 
 type hello struct {
@@ -377,6 +599,9 @@ type hello struct {
 	Masked  bool   `json:"masked,omitempty"` // the name follows after approval
 	Usage   string `json:"usage,omitempty"`
 	Ticket  string `json:"ticket,omitempty"` // from the pairing code
+	// 仅已配对设备的局域网探测可以同步会合标识。
+	Room             string            `json:"room,omitempty"`
+	SharePermissions *SharePermissions `json:"sharePermissions,omitempty"`
 }
 
 func (n *node) serve(c net.Conn) error {
@@ -409,8 +634,27 @@ func (n *node) serve(c net.Conn) error {
 		}
 		p, paired := n.peer(h.Device.ID)
 		trusted := paired && p.Pin == w.pin
-		if !trusted && (!n.open() || public && !n.checkTicket(h.Ticket, false)) {
-			return errDenied
+		if !trusted {
+			if h.Kind == "unpair" && h.Target == n.self.ID && n.isRevoked(h.Device.ID, w.pin) {
+				accepted = true
+				known()
+				if w.write(hello{Kind: "unpaired"}) == nil {
+					w.waitClose(time.Second)
+				}
+				n.markRevokedDelivered(h.Device.ID, w.pin)
+				return nil
+			}
+			if !n.open() || public && !n.checkTicket(h.Ticket, false) {
+				if h.Kind == "probe" && h.Trusted && h.Target == n.self.ID && n.isRevoked(h.Device.ID, w.pin) {
+					accepted = true
+					known()
+					if w.write(hello{Kind: "unpaired", Device: Device{ID: n.self.ID, Name: "OpenRemote", Platform: n.self.Platform, Pin: n.self.Pin}}) == nil {
+						n.markRevokedDelivered(h.Device.ID, w.pin)
+					}
+					return nil
+				}
+				return errDenied
+			}
 		}
 		accepted = true
 		if trusted {
@@ -423,6 +667,18 @@ func (n *node) serve(c net.Conn) error {
 			self.Name = "OpenRemote"
 		}
 		switch h.Kind {
+		case "unpair":
+			if !trusted || h.Target != n.self.ID || !n.track(w, p.ID) {
+				return errDenied
+			}
+			_, link := n.forgetRemote(p.ID, w.pin, h.Room, w)
+			if w.write(hello{Kind: "unpaired"}) == nil {
+				w.waitClose(time.Second)
+			}
+			if link != nil {
+				link.stop()
+			}
+			return nil
 		case "probe", "pair":
 			if h.Kind == "pair" && (!n.open() || h.Target != n.self.ID || paired && !trusted) {
 				return errDenied
@@ -434,8 +690,15 @@ func (n *node) serve(c net.Conn) error {
 			if h.Kind == "pair" && public && !trusted && !n.checkTicket(h.Ticket, true) {
 				return errDenied
 			}
-			if e := w.write(hello{Kind: h.Kind, Device: self, Masked: self != n.self, Trusted: trusted, Usage: n.usageFor(h.Device)}); e != nil {
+			reply := hello{Kind: h.Kind, Device: self, Masked: self != n.self, Trusted: trusted, Usage: n.usageFor(h.Device)}
+			if trusted && h.Kind == "probe" && h.Target == n.self.ID && h.Trusted && n.track(w, p.ID) {
+				reply.Room = n.syncRoom(w, p, h.Room)
+			}
+			if e := w.write(reply); e != nil {
 				return e
+			}
+			if h.Kind == "probe" && !trusted && h.Trusted && h.Target == n.self.ID && n.isRevoked(h.Device.ID, w.pin) {
+				n.markRevokedDelivered(h.Device.ID, w.pin)
 			}
 			if h.Kind == "pair" {
 				return n.confirm(w, self, h.Device, true, self != n.self)
@@ -488,6 +751,19 @@ func (n *node) discover(cmd command) error {
 			self.ID = token()[4:36]
 		}
 		greeting := hello{Kind: cmd.Kind, Device: self, Target: cmd.Device.ID}
+		if paired && cmd.Kind == "probe" {
+			n.mu.Lock()
+			for id, peer := range n.peers {
+				if peer.Pin == w.pin {
+					greeting.Target, greeting.Trusted = id, true
+					if link := n.blind.links[id]; link != nil {
+						greeting.Room = link.room
+					}
+					break
+				}
+			}
+			n.mu.Unlock()
+		}
 		if invited {
 			greeting.Ticket = cmd.Ticket
 		}
@@ -500,6 +776,15 @@ func (n *node) discover(cmd command) error {
 		}
 		if h.Kind == "closed" {
 			return errClosed
+		}
+		if cmd.Kind == "probe" && h.Kind == "unpaired" {
+			if greeting.Trusted && greeting.Target != "" {
+				if p, known := n.peer(greeting.Target); known && p.Pin == w.pin {
+					n.forgetRemote(p.ID, w.pin, "", nil)
+					return nil
+				}
+			}
+			return errDenied
 		}
 		if h.Kind != cmd.Kind || !h.Device.valid() || h.Device.ID == n.self.ID || h.Device.Pin != w.pin {
 			return errDenied
@@ -522,7 +807,12 @@ func (n *node) discover(cmd command) error {
 		}
 		address := cmd.Address
 		if known && h.Trusted {
+			if greeting.Target == p.ID && validKey.MatchString(h.Room) && n.track(w, p.ID) {
+				n.syncRoom(w, p, h.Room)
+			}
 			address = n.remember(h.Device.ID, cmd.Address)
+		} else if known && greeting.Trusted && greeting.Target == h.Device.ID {
+			n.forgetRemote(h.Device.ID, w.pin, "", nil)
 		}
 		usage := ""
 		if known && h.Trusted && (h.Usage == "lan" || h.Usage == "account") {
@@ -574,7 +864,11 @@ func (n *node) confirm(w *wire, self, d Device, incoming, masked bool) error {
 		a, b = b, a
 	}
 	transcript, _ := json.Marshal([]Device{a, b})
-	material, e := st.ExportKeyingMaterial("EXPORTER-OpenRemote-pair-v1", transcript, 8)
+	label := "EXPORTER-OpenRemote-pair-v1"
+	if w.temporary {
+		label = "EXPORTER-OpenRemote-share-v1"
+	}
+	material, e := st.ExportKeyingMaterial(label, transcript, 8)
 	if e != nil {
 		return e
 	}
@@ -587,7 +881,11 @@ func (n *node) confirm(w *wire, self, d Device, incoming, masked bool) error {
 	n.mu.Unlock()
 	defer func() { n.mu.Lock(); delete(n.pending, id); n.mu.Unlock(); n.emit(event{"kind": "dismiss", "id": id}) }()
 	w.SetDeadline(time.Now().Add(65 * time.Second))
-	n.emit(event{"kind": "confirm", "id": id, "device": d, "code": code, "incoming": incoming})
+	prompt := event{"kind": "confirm", "id": id, "device": d, "code": code, "incoming": incoming}
+	if w.temporary {
+		prompt["temporary"] = true
+	}
+	n.emit(prompt)
 	// A peer may decline while the local confirmation UI is still open.
 	// Read the remote decision immediately so a closed connection dismisses
 	// both dialogs. Neither decision is sufficient on its own.
@@ -623,8 +921,19 @@ func (n *node) confirm(w *wire, self, d Device, incoming, masked bool) error {
 			return errDeclined
 		}
 	}
+	perms := defaultSharePermissions()
+	if w.temporary && incoming {
+		n.mu.Lock()
+		perms = n.blind.sharePerms
+		n.mu.Unlock()
+	}
 	if masked && incoming {
-		if err := w.write(hello{Kind: "name", Device: n.self}); err != nil {
+		reply := hello{Kind: "name", Device: n.self}
+		if w.temporary {
+			p := perms
+			reply.SharePermissions = &p
+		}
+		if err := w.write(reply); err != nil {
 			return err
 		}
 	} else if masked {
@@ -636,13 +945,23 @@ func (n *node) confirm(w *wire, self, d Device, incoming, masked bool) error {
 			return errDenied
 		}
 		d.Name = h.Device.Name
+		if w.temporary && h.SharePermissions != nil {
+			perms = *h.SharePermissions
+		}
+	}
+	room, err := pairRoom(w)
+	if err != nil {
+		return err
 	}
 	n.mu.Lock()
-	if n.active[w.Conn] != d.ID || incoming && !n.visible {
+	if n.active[w.Conn] != d.ID || incoming && !n.visible || w.blindCtx != nil && w.blindCtx.Err() != nil {
 		n.mu.Unlock()
 		return errDenied
 	}
 	p := identity{d, token()}
+	if w.temporary {
+		return n.startShareLocked(w, p, room, incoming, perms)
+	}
 	if old, ok := n.peers[d.ID]; ok {
 		if old.Pin != d.Pin {
 			n.mu.Unlock()
@@ -651,9 +970,14 @@ func (n *node) confirm(w *wire, self, d Device, incoming, masked bool) error {
 		p.token = old.token
 	}
 	delete(n.automatic, d.ID)
+	if old := n.revoked[d.ID]; old != nil {
+		old.cancel()
+		delete(n.revoked, d.ID)
+	}
 	n.peers[d.ID] = p
+	n.setRoomLocked(p, room)
 	n.mu.Unlock()
-	n.emit(event{"kind": "paired", "device": d, "token": p.token, "incoming": incoming})
+	n.emit(event{"kind": "paired", "device": d, "token": p.token, "incoming": incoming, "blindRoom": room})
 	return nil
 }
 func (n *node) close() {
@@ -681,6 +1005,7 @@ func run(parent context.Context, in io.Reader, out io.Writer, allowHost bool) er
 	if !scan.Scan() || json.Unmarshal(scan.Bytes(), &init) != nil || init.Kind != "init" {
 		return errDenied
 	}
+	init.Host = allowHost && init.Host
 	enc := json.NewEncoder(out)
 	n, err := newNode(ctx, init, func(e event) {
 		if enc.Encode(e) != nil {
@@ -730,6 +1055,9 @@ func run(parent context.Context, in io.Reader, out io.Writer, allowHost bool) er
 		}
 	}
 	n.emit(event{"kind": "ready", "localPin": n.self.Pin, "port": port, "origin": origin, "token": n.hostToken, "bindings": bindings})
+	if init.BlindOrigin != "" {
+		n.configureBlind(init.BlindOrigin)
+	}
 	if allowHost && runtime.GOOS == "windows" {
 		go n.browseLocal(slots)
 	}
@@ -749,6 +1077,21 @@ func run(parent context.Context, in io.Reader, out io.Writer, allowHost bool) er
 			n.mu.Lock()
 			n.visible = cmd.Visible
 			n.mu.Unlock()
+			if !cmd.Visible {
+				n.blindInviteShow(false)
+			}
+		case "blind-config":
+			n.configureBlind(cmd.BlindOrigin)
+		case "blind-invite":
+			n.showBlindCode(cmd.Allow, cmd.Temporary)
+		case "blind-share-permissions":
+			if cmd.SharePermissions != nil {
+				n.mu.Lock()
+				n.blind.sharePerms = *cmd.SharePermissions
+				n.mu.Unlock()
+			}
+		case "blind-pair":
+			n.blindPair(cmd)
 		case "show-code":
 			n.showCode(cmd.Allow)
 		case "public":
@@ -760,7 +1103,7 @@ func run(parent context.Context, in io.Reader, out io.Writer, allowHost bool) er
 			}
 			n.mu.Unlock()
 		case "forget":
-			n.forget(cmd.ID)
+			n.forget(cmd.ID, cmd.Addresses...)
 		case "reply":
 			n.mu.Lock()
 			if ch := n.replies[cmd.Ref]; ch != nil {

@@ -9,8 +9,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/pepedd864/open-remote-releases/releases/latest"><img src="https://img.shields.io/github/v/release/pepedd864/open-remote-releases?label=release" alt="最新版本"></a>
-  <a href="https://github.com/pepedd864/open-remote/actions/workflows/ci.yml"><img src="https://github.com/pepedd864/open-remote/actions/workflows/ci.yml/badge.svg" alt="CI 状态"></a>
+  <a href="https://github.com/MoMent-NT/open-remote/releases/latest"><img src="https://img.shields.io/github/v/release/MoMent-NT/open-remote?label=release" alt="最新版本"></a>
+  <a href="https://github.com/MoMent-NT/open-remote/actions/workflows/ci.yml"><img src="https://github.com/MoMent-NT/open-remote/actions/workflows/ci.yml/badge.svg" alt="CI 状态"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--only-blue" alt="许可证：GPL-3.0-only"></a>
 </p>
 
@@ -19,26 +19,27 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/pepedd864/open-remote-releases/releases/latest">下载</a> ·
+  <a href="https://github.com/MoMent-NT/open-remote/releases/latest">下载</a> ·
+  <a href="#跨网连接本分支新增">跨网连接</a> ·
   <a href="#快速开始">快速开始</a> ·
   <a href="docs/SELF_HOSTING.zh-CN.md">自建服务器</a> ·
   <a href="docs/BUILD.zh-CN.md">从源码构建</a> ·
   <a href="#参与贡献">参与贡献</a>
 </p>
 
-<p align="center">QQ 交流群：<strong>1097100424</strong></p>
-
 ![电脑上的设备页，手机上显示同一批设备](assets/screenshots/zh/hero.webp)
 
 OpenRemote 是一款开源远程桌面软件，覆盖 macOS、Windows、Linux、Android、iOS 和网页。同一局域网或组网内的设备无需账号即可直接配对连接；跨网络访问可自建信令与中继服务器。
 
 > [!NOTE]
+> 本仓库基于上游 [pepedd864/open-remote](https://github.com/pepedd864/open-remote)（`Copyright (c) 2026 pepedd864`，GPL-3.0-only，见 [NOTICE](NOTICE)）修改并维护，修改日期 `2026-12-29`，当前发布版本 **`MF0.1.0-B`**。
+> 主要新增：无账号跨网连接（8 位长期绑定码、设备绑定卡片、双向取消配对同步）、远程协助（9 位一次性临时共享码与权限管理，默认勾选剪贴板和音频）、桌面与移动端跨网界面重组，以及将更新检测与项目链接切换至本仓库。
 > OpenRemote 仍在积极开发，尚未发布 1.0。更新时请尽量让两端保持同一版本。界面支持简体中文和英文。
 
 > [!WARNING]
 > **安全提示：远程控制权限等于把电脑交给对方，请先读完再使用。**
 >
-> - **只从官方渠道下载。** 安装包只在 [open-remote-releases](https://github.com/pepedd864/open-remote-releases/releases/latest) 和官方国内镜像 [CNB](https://cnb.cool/openremote-app/open-remote-release/-/releases) 发布，不要安装群文件、网盘或他人转发的副本。
+> - **只从可信渠道下载。** 本分支安装包仅在 [MoMent-NT/open-remote Releases](https://github.com/MoMent-NT/open-remote/releases/latest) 发布，请核对随附的 `SHA256SUMS.txt`，不要安装群文件、网盘或他人转发的副本。
 > - **自建服务必须使用 HTTPS。** HTTP 会明文传输密码和登录凭证，仅用于本机调试，不要绕过客户端限制。
 > - **不要使用陌生人提供的服务器。** 服务器管理员可见账号、设备和连接记录，恶意服务器还可能冒充你的设备。
 > - **警惕远程诈骗。** 任何自称客服、警察或银行人员要求你安装软件、提供验证码或确认配对的，都可能是诈骗。
@@ -76,6 +77,12 @@ OpenRemote 是一款开源远程桌面软件，覆盖 macOS、Windows、Linux、
 - 账号、信令、中继与 `/admin` 网页管理后台全部可自建，支持中继黑白名单、关闭注册与邮箱邀请建号。
 
 实际可用功能取决于两端平台与硬件，见[平台支持](#平台支持)。
+
+### 跨网连接（本分支新增）
+
+- **无账号跨网连接**：通过 8 位长期绑定码（5 分钟有效、一次性兑换）跨网配对设备，支持设备绑定卡片与双向取消配对同步，局域网优先。
+- **远程协助**：通过 9 位一次性临时共享码（10 分钟有效、用完即弃、不写入配对列表）发起临时协助；桌面端在共享码右侧提供权限管理齿轮，默认勾选剪贴板和音频。
+- 内置无服务器信令服务 `https://openremote.m2nt.xyz`（Cloudflare Worker，仅处理短码与信令，P2P 直连优先，不包含 TURN 中继）。
 
 ## 界面截图
 
@@ -155,16 +162,15 @@ OpenRemote 是一款开源远程桌面软件，覆盖 macOS、Windows、Linux、
 
 ### 安装
 
-从 [GitHub Releases](https://github.com/pepedd864/open-remote-releases/releases/latest) 下载安装包，应用内更新会自动选择可用下载源。国内访问较慢时，可使用官方 [CNB 镜像](https://cnb.cool/openremote-app/open-remote-release/-/releases)直链：[Windows 安装程序](https://cnb.cool/openremote-app/open-remote-release/-/releases/latest/download/open-remote-windows-x64-setup.exe) · [macOS DMG](https://cnb.cool/openremote-app/open-remote-release/-/releases/latest/download/open-remote-macos-arm64.dmg) · [Linux deb](https://cnb.cool/openremote-app/open-remote-release/-/releases/latest/download/open-remote-linux-x64.deb) · [Android APK](https://cnb.cool/openremote-app/open-remote-release/-/releases/latest/download/open-remote-android.apk)。
+当前发布版本 **`MF0.1.0-B`**，请从 [GitHub Releases](https://github.com/MoMent-NT/open-remote/releases/latest) 下载对应安装包：
 
-macOS 也可以通过 Homebrew 安装：
+- **Windows x64 免安装版**：`open-remote-windows-x64.zip`（解压后运行 `OpenRemote.exe`）
+- **Android arm64-v8a**：`open-remote-android.apk`（当前为 debug 签名）
+- **校验文件**：`SHA256SUMS.txt`
 
-```sh
-brew tap pepedd864/open-remote https://github.com/pepedd864/open-remote-releases.git
-brew install --cask open-remote
-```
+对应源码可在 GitHub Releases 页面的 [`MF0.1.0-B`](https://github.com/MoMent-NT/open-remote/releases/tag/MF0.1.0-B) 标签下直接获取。应用内检查更新会读取本仓库 `.github/update-feed.json`（并在不可用时回退到 `releases.atom`），检测到新 `MF*` 版本后引导至 GitHub Releases 下载。
 
-Windows 安装程序需要管理员确认，默认安装系统助手（用于操作锁屏和 UAC 弹窗），不需要时可取消勾选。
+Windows 端系统助手可用于操作锁屏和 UAC 弹窗；若使用自建或自行打包的安装程序，可按需选择是否安装。
 
 ### 连接方式
 
@@ -213,6 +219,6 @@ flowchart LR
 
 ## 许可证
 
-OpenRemote 原创部分采用 [GNU 通用公共许可证第 3 版](LICENSE)（GPL-3.0-only），允许个人和商业使用、修改及分发。分发时请保留版权与 [NOTICE](NOTICE) 署名，并在分发二进制时提供对应源码，详见[再分发检查清单](docs/open-source-release.md)。
+OpenRemote 原创部分采用 [GNU 通用公共许可证第 3 版](LICENSE)（GPL-3.0-only），允许个人和商业使用、修改及分发。本仓库为基于上游 [pepedd864/open-remote](https://github.com/pepedd864/open-remote) 的修改版（修改日期 `2026-12-29`），分发时保留上游版权与 [NOTICE](NOTICE) 署名；分发二进制时可在 [GitHub Releases](https://github.com/MoMent-NT/open-remote/releases) 对应标签获取完整对应源码（`MF0.1.0-B`），详见[再分发检查清单](docs/open-source-release.md)。
 
 应用使用系统字体，网页端包含精简版 Noto Sans SC，终端包含 JetBrains Mono（均采用 OFL-1.1 许可）。第三方组件沿用各自许可证，见 [THIRD_PARTY.md](THIRD_PARTY.md)。

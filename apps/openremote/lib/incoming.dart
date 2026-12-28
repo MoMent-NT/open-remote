@@ -99,7 +99,7 @@ class _IncomingRequestListenerState extends State<IncomingRequestListener> {
             ? (request.assist ? s.externalAssist : s.unknownDevice)
             : request.name;
         final displayName = request.local
-            ? '$baseName · ${s.lanPairTitle}'
+            ? '$baseName · ${s.pairedDevice}'
             : request.assist && request.requesterUser.isNotEmpty
             ? '$baseName (${request.requesterUser})'
             : baseName;

@@ -13,9 +13,9 @@ import 'package:material_ui/material_ui.dart';
 import 'package:openremote_native/diagnostic_io.dart';
 import 'package:openremote_native/openremote_native.dart';
 import 'package:openremote_ui/openremote_ui.dart';
-import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path_provider/path_provider.dart';
 
+import '../app_version.dart';
 import 'app_logger.dart';
 import 'export.dart';
 
@@ -48,7 +48,7 @@ Future<Bundle> _prepare({String? stallSnapshot}) async {
   String version = 'unknown';
   String build = 'unknown';
   try {
-    final info = await PackageInfo.fromPlatform();
+    final info = await readAppPackageInfo();
     version = info.version;
     build = info.buildNumber;
   } on MissingPluginException {

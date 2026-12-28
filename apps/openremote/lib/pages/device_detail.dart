@@ -113,6 +113,7 @@ class _DeviceDetailPageState extends State<DeviceDetailPage> {
       ORPresence.offline => s.offline,
     };
     final blocked = g.sessionUnavailable(device);
+    final blind = g.useBlind(device.id);
     final enabled = presence != ORPresence.offline && device.controllable && !blocked;
     final connected = g.controlling(device);
     final local = !connected && g.localSession(device);
@@ -170,7 +171,7 @@ class _DeviceDetailPageState extends State<DeviceDetailPage> {
             context, target, remote, onDesktop: canControl ? () => connect() : null,
           ),
         if (canControl) DeviceTool.watch: () => connect(view: true),
-        if (canControl && target.remote?.tools == true) ...{
+        if (canControl && !g.useBlind(target.id) && target.remote?.tools == true) ...{
           DeviceTool.restart: () => runDeviceTool(context, target, DeviceTool.restart),
           DeviceTool.shutdown: () => runDeviceTool(context, target, DeviceTool.shutdown),
           if (ORRemote.supported && !g.localServices(target.id))
@@ -270,7 +271,10 @@ class _DeviceDetailPageState extends State<DeviceDetailPage> {
 
     final header = Row(
       children: [
-        ORStatusPill(label: presenceLabel, presence: presence),
+        ORStatusPill(
+          label: blind ? '${s.blindRoute} · $presenceLabel' : presenceLabel,
+          presence: presence,
+        ),
         const SizedBox(width: ORSpace.md),
         (m.isMobileLayout ? Expanded.new : Flexible.new)(
           child: Text(
@@ -308,7 +312,7 @@ class _DeviceDetailPageState extends State<DeviceDetailPage> {
                     icon: AppIcons.desktop,
                     message: blocked
                         ? (local ? s.lanOccupied : s.accountOccupied)
-                        : s.lanReplace,
+                        : blind ? s.blindReplace : s.lanReplace,
                   ),
                   const SizedBox(height: ORSpace.lg),
                 ] else if (connected || elsewhere) ...[
@@ -316,7 +320,9 @@ class _DeviceDetailPageState extends State<DeviceDetailPage> {
                   ORControlledStatusCard(
                     title: s.controllingTitle,
                     message: connected ? s.controllingMsg : s.controlledByAccount(1),
-                    sectionTitle: connected && g.useLan(device.id) ? s.lanInUse : s.accountDevices,
+                    sectionTitle: connected && g.useLan(device.id)
+                        ? (blind ? s.blindSession : s.lanInUse)
+                        : s.accountDevices,
                     initiallyExpanded: false,
                     action: m.isPhone
                         ? null
@@ -394,8 +400,8 @@ class _DeviceDetailPageState extends State<DeviceDetailPage> {
                     ),
                   ],
                 ),
-                if (device.platform == ORDevicePlatform.macos ||
-                    device.platform == ORDevicePlatform.windows)
+                if (!blind && (device.platform == ORDevicePlatform.macos ||
+                    device.platform == ORDevicePlatform.windows))
                   DeviceQuickLaunch(
                     key: ValueKey((device.id, g.localServices(device.id))),
                     state: g,

@@ -1,0 +1,906 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// OpenRemote original portions only. Copyright (c) 2026 pepedd864.
+// See LICENSE and NOTICE (GPLv3 section 7(b) attribution). No warranty.
+// Third-party materials retain their own licenses. See THIRD_PARTY.md.
+package lan
+
+import (
+	"context"
+	"encoding/hex"
+	"encoding/json"
+	"github.com/pepedd864/open-remote/internal/blindsignal"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/pepedd864/open-remote/internal/rtc"
+	sig "github.com/pepedd864/open-remote/internal/signal/client"
+	"github.com/pepedd864/open-remote/internal/signal/proto"
+	"github.com/pion/webrtc/v4"
+)
+
+// blindRelay 是只转发字节的会合站点。
+type blindRelay struct {
+	mu    sync.Mutex
+	rooms map[string][]*websocket.Conn
+	codes map[string]blindsignal.Invitation
+}
+
+func newBlindRelay(t *testing.T) (*blindRelay, *httptest.Server) {
+	r := &blindRelay{rooms: map[string][]*websocket.Conn{}}
+	server := httptest.NewTLSServer(http.HandlerFunc(r.serve))
+	t.Cleanup(server.Close)
+	return r, server
+}
+
+func (r *blindRelay) others(room string, self *websocket.Conn) []*websocket.Conn {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []*websocket.Conn
+	for _, c := range r.rooms[room] {
+		if c != self {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func (r *blindRelay) closeRoom(room string, source *websocket.Conn) {
+	r.mu.Lock()
+	peers := r.rooms[room]
+	if !slices.Contains(peers, source) {
+		r.mu.Unlock()
+		return
+	}
+	delete(r.rooms, room)
+	r.mu.Unlock()
+	for _, peer := range peers {
+		peer.CloseNow()
+	}
+}
+
+func (r *blindRelay) serve(w http.ResponseWriter, req *http.Request) {
+	if strings.HasPrefix(req.URL.Path, "/v1/codes/") {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if r.codes == nil {
+			r.codes = map[string]blindsignal.Invitation{}
+		}
+		var body struct {
+			blindsignal.Invitation
+			Code string
+		}
+		if json.NewDecoder(req.Body).Decode(&body) != nil {
+			w.WriteHeader(400)
+			return
+		}
+		if req.URL.Path == "/v1/codes/create" {
+			code := "01234567"
+			if body.Temporary {
+				code += "8"
+			}
+			r.codes[code] = body.Invitation
+			json.NewEncoder(w).Encode(map[string]string{"code": code})
+			return
+		}
+		inv, ok := r.codes[body.Code]
+		if !ok || req.URL.Path == "/v1/codes/cancel" && body.Ticket != inv.Ticket {
+			w.WriteHeader(404)
+			return
+		}
+		delete(r.codes, body.Code)
+		json.NewEncoder(w).Encode(inv)
+		return
+	}
+	if req.URL.Path == "/v1/bootstrap" {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"version":1,"iceServers":[{"urls":["stun:stun.cloudflare.com:3478"]}],"turnAvailable":false}`))
+		return
+	}
+	room := strings.TrimPrefix(req.URL.Path, "/v1/room/")
+	r.mu.Lock()
+	full := len(r.rooms[room]) >= 2
+	r.mu.Unlock()
+	if full {
+		http.Error(w, "room full", http.StatusTooManyRequests)
+		return
+	}
+	conn, err := websocket.Accept(w, req, nil)
+	if err != nil {
+		return
+	}
+	r.mu.Lock()
+	r.rooms[room] = append(r.rooms[room], conn)
+	peers := append([]*websocket.Conn(nil), r.rooms[room]...)
+	r.mu.Unlock()
+	if len(peers) == 2 {
+		for _, peer := range peers {
+			_ = peer.Write(context.Background(), websocket.MessageText, []byte(`{"type":"peer_ready"}`))
+		}
+	}
+	go func() {
+		defer r.closeRoom(room, conn)
+		for {
+			typ, data, err := conn.Read(context.Background())
+			if err != nil {
+				return
+			}
+			if typ != websocket.MessageBinary {
+				continue
+			}
+			for _, peer := range r.others(room, conn) {
+				_ = peer.Write(context.Background(), websocket.MessageBinary, data)
+			}
+		}
+	}()
+}
+
+func blindFixture(t *testing.T, id, platform string, host bool) fixture {
+	t.Helper()
+	events := make(chan event, 64)
+	n, err := newNode(t.Context(), command{Device: Device{ID: strings.Repeat(id, 32), Name: "device " + id, Platform: platform}, Seed: hex.EncodeToString(randBytes()), Visible: true, Host: host}, func(e event) { events <- e })
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(n.bridge))
+	t.Cleanup(func() { server.Close(); n.close() })
+	return fixture{n, events, server.URL, ""}
+}
+
+func enableBlind(t *testing.T, f fixture, server *httptest.Server) {
+	t.Helper()
+	if err := f.startBlind(server.URL, server.Client()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func waitBlind(t *testing.T, f fixture, id, kind string) event {
+	t.Helper()
+	deadline := time.After(25 * time.Second)
+	for {
+		select {
+		case e := <-f.events:
+			if e["kind"] == "blind-error" && kind != "blind-error" {
+				t.Fatalf("waiting for %s: %v", kind, e["reason"])
+			}
+			if e["kind"] == kind && (id == "" || e["id"] == id) {
+				return e
+			}
+		case <-deadline:
+			t.Fatal("missing", kind)
+		}
+	}
+}
+
+// blindInvitation 让 b 开启一次性邀请并返回邀请内容。
+func blindInvitation(t *testing.T, b fixture) command {
+	t.Helper()
+	b.blindInviteShow(true)
+	invite := waitBlind(t, b, "", "blind-invite")
+	return command{Ticket: invite["ticket"].(string), Device: Device{Pin: invite["pin"].(string)}}
+}
+
+// blindPairWith 让 a 持邀请与 b 完成配对。
+func blindPairWith(t *testing.T, a, b fixture, invitation command) {
+	t.Helper()
+	a.blindPair(invitation)
+	x, y := waitBlind(t, a, "", "confirm"), waitBlind(t, b, "", "confirm")
+	if x["code"] != y["code"] || len(x["code"].(string)) != 6 {
+		t.Fatal("comparison mismatch")
+	}
+	a.mu.Lock()
+	a.pending[x["id"].(string)] <- true
+	a.mu.Unlock()
+	b.mu.Lock()
+	b.pending[y["id"].(string)] <- true
+	b.mu.Unlock()
+	waitBlind(t, a, "", "paired")
+	waitBlind(t, b, "", "paired")
+}
+
+func blindPair(t *testing.T, a, b fixture) {
+	t.Helper()
+	blindPairWith(t, a, b, blindInvitation(t, b))
+	requirePresence(t, a, b, true)
+	requirePresence(t, b, a, hostPlatform(a.self.Platform))
+}
+
+func requirePresence(t *testing.T, f, peer fixture, online bool) {
+	t.Helper()
+	e := waitBlind(t, f, peer.self.ID, "blind-presence")
+	f.mu.Lock()
+	origin := f.blind.origin
+	f.mu.Unlock()
+	if e["online"] != online || e["origin"] != origin {
+		t.Fatalf("unexpected presence for %s: %v", peer.self.ID, e["online"])
+	}
+}
+
+func TestBlindRoomRequiresMutualTrust(t *testing.T) {
+	a, b, c := fixtureFor(t, "a"), fixtureFor(t, "b"), fixtureFor(t, "c")
+	pairFixtures(t, a, b, true)
+	probe := func(from fixture) hello {
+		t.Helper()
+		var response hello
+		err := from.dial(b.address, false, func(w *wire) error {
+			if err := w.write(hello{Kind: "probe", Device: from.self, Target: b.self.ID, Trusted: true}); err != nil {
+				return err
+			}
+			return w.read(&response)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return response
+	}
+	if got := probe(c); got.Room != "" || got.Trusted {
+		t.Fatal("stranger learned a room")
+	}
+	if got := probe(a); !validKey.MatchString(got.Room) || !got.Trusted {
+		t.Fatal("paired peer did not receive its room")
+	}
+	b.forget(a.self.ID)
+	if got := probe(a); got.Room != "" || got.Trusted {
+		t.Fatal("revoked peer learned a room")
+	}
+}
+
+func TestBlindLegacyPairUpgradesOnAuthenticatedLAN(t *testing.T) {
+	a, b := fixtureFor(t, "a"), fixtureFor(t, "b")
+	pairFixtures(t, a, b, true)
+	for _, f := range []fixture{a, b} {
+		f.mu.Lock()
+		clear(f.blind.links)
+		f.mu.Unlock()
+	}
+	if err := a.discover(command{Kind: "probe", Address: b.address}); err != nil {
+		t.Fatal(err)
+	}
+	x, y := a.event(t, "blind-room"), b.event(t, "blind-room")
+	if x["room"] != y["room"] || !validKey.MatchString(x["room"].(string)) {
+		t.Fatal("legacy room mismatch")
+	}
+}
+
+func TestBlindPairingCarriesKeysAndPresence(t *testing.T) {
+	_, server := newBlindRelay(t)
+	a, b := blindFixture(t, "a", "windows", true), blindFixture(t, "b", "windows", true)
+	enableBlind(t, a, server)
+	enableBlind(t, b, server)
+	blindPair(t, a, b)
+	if !validKey.MatchString(a.blind.links[b.self.ID].room) || a.blind.links[b.self.ID].room != b.blind.links[a.self.ID].room {
+		t.Fatal("pair binding mismatch")
+	}
+	b.forget(a.self.ID)
+	requirePresence(t, a, b, false)
+	if b.blind.links[a.self.ID] != nil {
+		t.Fatal("revoked room remained active")
+	}
+}
+
+func TestBlindPresenceSurvivesEitherMobilePinOrder(t *testing.T) {
+	for _, platform := range []string{"ios", "android"} {
+		t.Run(platform, func(t *testing.T) {
+			_, server := newBlindRelay(t)
+			phone, pc := blindFixture(t, "a", platform, false), blindFixture(t, "b", "windows", true)
+			if (phone.self.Pin < pc.self.Pin) != (platform == "ios") {
+				phone.cert, pc.cert = pc.cert, phone.cert
+				phone.self.Pin, pc.self.Pin = pc.self.Pin, phone.self.Pin
+			}
+			enableBlind(t, phone, server)
+			enableBlind(t, pc, server)
+			phone.blindInviteShow(true)
+			if phone.blind.invite != nil {
+				t.Fatal("controller advertised an invitation")
+			}
+			blindPair(t, phone, pc)
+			pc.configureBlind("")
+			requirePresence(t, phone, pc, false)
+			enableBlind(t, pc, server)
+			requirePresence(t, phone, pc, true)
+		})
+	}
+}
+
+func TestBlindSessionRunsOverTheRendezvous(t *testing.T) {
+	_, server := newBlindRelay(t)
+	a, b := blindFixture(t, "a", "windows", true), blindFixture(t, "b", "windows", true)
+	enableBlind(t, a, server)
+	enableBlind(t, b, server)
+	testBlindSession(t, a, b, false)
+}
+
+func TestBlindLiveSite(t *testing.T) {
+	origin := os.Getenv("OPENREMOTE_TEST_BLIND_ORIGIN")
+	if origin == "" {
+		t.Skip("未指定线上测试站点")
+	}
+	a, b := blindFixture(t, "a", "android", false), blindFixture(t, "b", "windows", true)
+	for _, f := range []fixture{a, b} {
+		if err := f.startBlind(origin); err != nil {
+			t.Fatal(err)
+		}
+	}
+	testBlindSession(t, a, b, true)
+}
+
+func TestBlindLiveTemporary(t *testing.T) {
+	origin := os.Getenv("OPENREMOTE_TEST_BLIND_ORIGIN")
+	if origin == "" {
+		t.Skip("未指定线上测试站点")
+	}
+	a, b := blindFixture(t, "a", "android", false), blindFixture(t, "b", "windows", true)
+	for _, f := range []fixture{a, b} {
+		if err := f.startBlind(origin); err != nil {
+			t.Fatal(err)
+		}
+	}
+	testTemporaryDesktop(t, a, b, true)
+}
+
+func TestBlindShareDeclined(t *testing.T) {
+	_, server := newBlindRelay(t)
+	a, b := blindFixture(t, "a", "android", false), blindFixture(t, "b", "windows", true)
+	enableBlind(t, a, server)
+	enableBlind(t, b, server)
+	b.showBlindCode(true, true)
+	e := waitBlind(t, b, "", "blind-invite")
+	a.blindPair(command{Code: e["code"].(string)})
+	y := waitBlind(t, b, "", "confirm")
+	b.mu.Lock()
+	b.pending[y["id"].(string)] <- false
+	b.mu.Unlock()
+	waitBlind(t, b, "", "blind-error")
+	waitBlind(t, a, "", "blind-error")
+	if _, err := a.blind.site.RedeemCode(t.Context(), e["code"].(string)); err != blindsignal.ErrInvalidCode {
+		t.Fatal("replay", err)
+	}
+	for _, f := range []fixture{a, b} {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if len(f.peers) != 0 || f.blind.share != nil {
+			t.Fatal("declined but authorized")
+		}
+	}
+}
+
+func TestBlindSharePrivileges(t *testing.T) {
+	def := defaultSharePermissions()
+	if !def.Clipboard || !def.Audio || def.Files || def.Microphone || def.Gamepad {
+		t.Fatalf("unexpected default share permissions: %+v", def)
+	}
+	for _, m := range []message{{Mode: proto.ModeFiles, Files: true}, {Mode: proto.ModeTerminal}, {Mode: proto.ModeView}, {Mode: proto.ModeControl, Files: true}} {
+		if shareGrant(m, def) {
+			t.Fatalf("unexpected default share privilege for %+v", m)
+		}
+	}
+	for _, m := range []message{{Mode: proto.ModeControl}, {Mode: proto.ModeControl, Audio: true}, {Mode: proto.ModeControl, Clipboard: true}, {Mode: proto.ModeControl, Audio: true, Clipboard: true}} {
+		if !shareGrant(m, def) {
+			t.Fatalf("default share should allow %+v", m)
+		}
+	}
+	none := SharePermissions{}
+	for _, m := range []message{{Mode: proto.ModeFiles, Files: true}, {Mode: proto.ModeTerminal}, {Mode: proto.ModeControl, Files: true}, {Mode: proto.ModeControl, Audio: true}, {Mode: proto.ModeControl, Clipboard: true}} {
+		if shareGrant(m, none) {
+			t.Fatalf("empty share perms should deny %+v", m)
+		}
+	}
+	if !shareGrant(message{Mode: proto.ModeControl}, none) {
+		t.Fatal("control should remain allowed when extra perms are off")
+	}
+	withFiles := SharePermissions{Files: true}
+	if !shareGrant(message{Mode: proto.ModeFiles, Files: true}, withFiles) {
+		t.Fatal("files should be allowed when perms.Files is true")
+	}
+	if shareGrant(message{Mode: proto.ModeFiles, Files: true, Audio: true}, withFiles) || shareGrant(message{Mode: proto.ModeControl, Files: true}, withFiles) {
+		t.Fatal("files permission must not widen unrelated modes or flags")
+	}
+}
+
+func TestBlindSharePermissionsSync(t *testing.T) {
+	_, server := newBlindRelay(t)
+	a, b := blindFixture(t, "a", "android", false), blindFixture(t, "b", "windows", true)
+	enableBlind(t, a, server)
+	enableBlind(t, b, server)
+	want := SharePermissions{Clipboard: false, Audio: true, Files: true, Microphone: true, Gamepad: false}
+	b.mu.Lock()
+	b.blind.sharePerms = want
+	b.mu.Unlock()
+	b.showBlindCode(true, true)
+	e := waitBlind(t, b, "", "blind-invite")
+	a.blindPair(command{Code: e["code"].(string)})
+	x, y := waitBlind(t, a, "", "confirm"), waitBlind(t, b, "", "confirm")
+	for i, f := range []fixture{a, b} {
+		f.mu.Lock()
+		f.pending[[]event{x, y}[i]["id"].(string)] <- true
+		f.mu.Unlock()
+	}
+	sv := waitBlind(t, a, "", "blind-shared")
+	sh := waitBlind(t, b, "", "blind-shared")
+	if sv["permissions"] != want || sh["permissions"] != want {
+		t.Fatalf("permissions mismatch: viewer=%+v host=%+v want=%+v", sv["permissions"], sh["permissions"], want)
+	}
+	a.configureBlind("")
+	b.configureBlind("")
+	waitBlind(t, a, "", "blind-share-ended")
+	waitBlind(t, b, "", "blind-share-ended")
+}
+
+func testBlindSession(t *testing.T, a, b fixture, live bool) {
+	blindPair(t, a, b)
+	p, _ := a.peer(b.self.ID)
+	exerciseDesktop(t, a, b, live, p.token, false)
+}
+
+func TestBlindNumericBinding(t *testing.T) {
+	_, server := newBlindRelay(t)
+	a, b := blindFixture(t, "a", "android", false), blindFixture(t, "b", "windows", true)
+	enableBlind(t, a, server)
+	enableBlind(t, b, server)
+	b.showBlindCode(true, false)
+	e := waitBlind(t, b, "", "blind-invite")
+	if e["code"] != "01234567" || e["temporary"] != false {
+		t.Fatal("bad pairing code")
+	}
+	blindPairWith(t, a, b, command{Code: e["code"].(string)})
+	requirePresence(t, a, b, true)
+}
+
+func TestBlindTemporaryDesktop(t *testing.T) {
+	_, server := newBlindRelay(t)
+	a, b := blindFixture(t, "a", "android", false), blindFixture(t, "b", "windows", true)
+	enableBlind(t, a, server)
+	enableBlind(t, b, server)
+	testTemporaryDesktop(t, a, b, false)
+}
+func testTemporaryDesktop(t *testing.T, a, b fixture, live bool) {
+	b.showBlindCode(true, true)
+	e := waitBlind(t, b, "", "blind-invite")
+	if len(e["code"].(string)) != 9 || e["temporary"] != true || e["ticket"] != nil {
+		t.Fatal("bad share code")
+	}
+	a.blindPair(command{Code: e["code"].(string)})
+	x, y := waitBlind(t, a, "", "confirm"), waitBlind(t, b, "", "confirm")
+	if x["code"] != y["code"] || x["temporary"] != true || y["temporary"] != true {
+		t.Fatal("share mismatch")
+	}
+	if _, err := a.blind.site.RedeemCode(t.Context(), e["code"].(string)); err != blindsignal.ErrInvalidCode {
+		t.Fatal("replay", err)
+	}
+	for i, f := range []fixture{a, b} {
+		f.mu.Lock()
+		f.pending[[]event{x, y}[i]["id"].(string)] <- true
+		f.mu.Unlock()
+	}
+	viewer := waitBlind(t, a, "", "blind-shared")
+	waitBlind(t, b, "", "blind-shared")
+	b.blindInviteShow(false)
+	exerciseDesktop(t, a, b, live, viewer["token"].(string), true)
+	for _, f := range []fixture{a, b} {
+		waitBlind(t, f, "", "blind-share-ended")
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if len(f.peers)+len(f.blind.links)+len(f.automatic) != 0 || f.blind.share != nil {
+			t.Fatal("share persisted")
+		}
+	}
+}
+func exerciseDesktop(t *testing.T, a, b fixture, live bool, access string, temporary bool) {
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+	defer cancel()
+	host, err := sig.DialAuthorized(ctx, b.origin, "account/host", b.hostToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer host.CloseNow()
+	viewer, err := sig.DialAuthorized(ctx, a.origin, "controller", access)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer viewer.CloseNow()
+	if temporary {
+		if again, err := sig.DialAuthorized(ctx, a.origin, "controller", access); err == nil {
+			again.CloseNow()
+			t.Fatal("reused temporary token")
+		}
+	}
+	if err = sig.Write(ctx, host, message{Kind: "register", Device: &proto.Device{ID: b.self.ID, Accepts: true}}); err != nil {
+		t.Fatal(err)
+	}
+	must := func(which, kind string) message {
+		t.Helper()
+		ws := host
+		if which == "viewer" {
+			ws = viewer
+		}
+		m, err := sig.Read(ctx, ws)
+		if err != nil || m.Kind != kind {
+			t.Fatalf("%s waiting for %s got %s %v", which, kind, m.Kind, err)
+		}
+		return m
+	}
+	must("host", "ready")
+	if err = sig.Write(ctx, viewer, message{Kind: "join", Mode: proto.ModeControl, Target: b.self.ID, Source: a.self.ID, Profile: "balanced"}); err != nil {
+		t.Fatal(err)
+	}
+	must("viewer", "waiting")
+	req := must("host", "request")
+	if !req.LAN || !req.Blind || req.Account || req.Verified != temporary || req.Temporary != temporary {
+		t.Fatal("request scope", req)
+	}
+	mode := proto.ModeView
+	if temporary {
+		mode = proto.ModeControl
+	}
+	if err = sig.Write(ctx, host, message{Kind: "approval", Mode: mode, Audio: !temporary}); err != nil {
+		t.Fatal(err)
+	}
+	pc := func(m message) *webrtc.PeerConnection {
+		t.Helper()
+		if m.Mode != mode || temporary && !shareGrant(m, defaultSharePermissions()) || !m.LAN || !m.Blind || m.Account || m.RelayOnly || len(m.ICEServers) != 1 || m.LANIP != "" {
+			t.Fatalf("grant %+v", m)
+		}
+		se := webrtc.SettingEngine{}
+		rtc.RestrictLAN(&se, m)
+		cfg := rtc.PeerConfig(m)
+		if !live {
+			cfg.ICEServers = nil
+		}
+		conn, err := webrtc.NewAPI(webrtc.WithSettingEngine(se)).NewPeerConnection(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { conn.Close() })
+		return conn
+	}
+	h, v := pc(must("host", "accepted")), pc(must("viewer", "accepted"))
+	opened := make(chan struct{})
+	dc, err := h.CreateDataChannel("check", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v.OnDataChannel(func(remote *webrtc.DataChannel) {
+		remote.OnMessage(func(m webrtc.DataChannelMessage) {
+			if string(m.Data) == "openremote-test" {
+				close(opened)
+			}
+		})
+	})
+	dc.OnOpen(func() { _ = dc.SendText("openremote-test") })
+	offer, err := h.CreateOffer(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = rtc.Gather(ctx, h, offer, 3*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if err = sig.Write(ctx, host, message{Kind: "offer", SDP: h.LocalDescription().SDP}); err != nil {
+		t.Fatal(err)
+	}
+	if err = v.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeOffer, SDP: must("viewer", "offer").SDP}); err != nil {
+		t.Fatal(err)
+	}
+	answer, err := v.CreateAnswer(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = rtc.Gather(ctx, v, answer, 3*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if err = sig.Write(ctx, viewer, message{Kind: "answer", SDP: v.LocalDescription().SDP}); err != nil {
+		t.Fatal(err)
+	}
+	if err = h.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeAnswer, SDP: must("host", "answer").SDP}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-opened:
+	case <-ctx.Done():
+		t.Fatal("no channel over the rendezvous")
+	}
+	if temporary {
+		b.configureBlind("")
+	} else {
+		b.forget(a.self.ID)
+	}
+	must("viewer", "end")
+}
+
+func TestBlindInviteIsSingleUseAndExpires(t *testing.T) {
+	_, server := newBlindRelay(t)
+	a, b := blindFixture(t, "a", "windows", true), blindFixture(t, "b", "windows", true)
+	enableBlind(t, a, server)
+	enableBlind(t, b, server)
+	invitation := blindInvitation(t, b)
+	blindPairWith(t, a, b, invitation)
+	if b.spendTicket(invitation.Ticket) {
+		t.Fatal("ticket was accepted twice")
+	}
+
+	c, d := blindFixture(t, "c", "windows", true), blindFixture(t, "d", "windows", true)
+	enableBlind(t, c, server)
+	enableBlind(t, d, server)
+	stale := blindInvitation(t, d)
+	d.blindInviteShow(false)
+	if d.spendTicket(stale.Ticket) {
+		t.Fatal("cancelled ticket was accepted")
+	}
+	old := blindInvitation(t, d)
+	d.mu.Lock()
+	d.blind.invite.cancel()
+	d.mu.Unlock()
+	if d.spendTicket(old.Ticket) {
+		t.Fatal("expired ticket was accepted")
+	}
+}
+
+func blindSDP(candidates ...string) string {
+	return "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n" +
+		"m=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n" +
+		strings.Join(candidates, "") + "\r\n"
+}
+
+func TestBlindFallbackOnlyWhenTheLocalDialFails(t *testing.T) {
+	_, server := newBlindRelay(t)
+	a, b := blindFixture(t, "a", "windows", true), blindFixture(t, "b", "windows", true)
+	enableBlind(t, a, server)
+	enableBlind(t, b, server)
+	blindPair(t, a, b)
+	a.mu.Lock()
+	a.node.address[b.self.ID], a.seenAt[b.self.ID] = "127.0.0.1:1", time.Now()
+	a.mu.Unlock()
+	p, _ := a.peer(b.self.ID)
+	ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
+	defer cancel()
+	host, err := sig.DialAuthorized(ctx, b.origin, "account/host", b.hostToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer host.CloseNow()
+	if err = sig.Write(ctx, host, message{Kind: "register", Device: &proto.Device{ID: b.self.ID, Accepts: true}}); err != nil {
+		t.Fatal(err)
+	}
+	if m, e := sig.Read(ctx, host); e != nil || m.Kind != "ready" {
+		t.Fatal("host not ready", e)
+	}
+	viewer, err := sig.DialAuthorized(ctx, a.origin, "controller", p.token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer viewer.CloseNow()
+	if err = sig.Write(ctx, viewer, message{Kind: "join", Mode: proto.ModeView, Target: b.self.ID, Source: a.self.ID, Profile: "balanced"}); err != nil {
+		t.Fatal(err)
+	}
+	seen := 0
+	for {
+		m, err := sig.Read(ctx, viewer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if m.Kind == "waiting" {
+			seen++
+			if seen > 1 {
+				t.Fatal("the session request was sent twice")
+			}
+			if req, e := sig.Read(ctx, host); e != nil || req.Kind != "request" || !req.Blind {
+				t.Fatal("no blind request", e)
+			}
+			if e := sig.Write(ctx, host, message{Kind: "approval", Mode: proto.ModeView}); e != nil {
+				t.Fatal(e)
+			}
+			continue
+		}
+		if m.Kind == "accepted" {
+			if !m.LAN || !m.Blind || len(m.ICEServers) != 1 {
+				t.Fatalf("grant %+v", m)
+			}
+			break
+		}
+		t.Fatalf("expected successful fallback, got %s", m.Kind)
+	}
+	if seen != 1 {
+		t.Fatalf("waiting messages: %d", seen)
+	}
+}
+
+func TestBlindDescriptionRejectsForeignServers(t *testing.T) {
+	host := "a=candidate:1 1 udp 2130706431 192.0.2.1 1234 typ host\r\n"
+	good, err := blindDescription(message{Kind: "offer", SDP: blindSDP(host), ICEServers: []proto.ICEServer{{URLs: []string{"turn:evil.example:3478"}}}}, "offer")
+	if err != nil || good.SDP != blindSDP(host) || len(good.ICEServers) != 0 || good.LANIP != "" {
+		t.Fatalf("kept %+v %v", good, err)
+	}
+	for _, bad := range []message{
+		{Kind: "offer", SDP: blindSDP("a=candidate:1 1 tcp 2130706431 192.0.2.1 1234 typ host\r\n")},
+		{Kind: "offer", SDP: blindSDP("a=candidate:1 1 udp 2130706431 not-an-ip 1234 typ host\r\n")},
+		{Kind: "offer", SDP: blindSDP("a=candidate:1 1 udp 2130706431 192.0.2.1 1234 typ unknown\r\n")},
+		{Kind: "offer", SDP: blindSDP()},
+		{Kind: "answer", SDP: blindSDP(host)},
+		{Kind: "offer", SDP: "not sdp"},
+	} {
+		if _, err := blindDescription(bad, "offer"); err == nil {
+			t.Fatalf("accepted %+v", bad)
+		}
+	}
+	ice := []proto.ICEServer{{URLs: []string{"stun:stun.cloudflare.com:3478"}}}
+	got := acceptBlind(message{Kind: "approval", Mode: proto.ModeControl, Audio: true, Clipboard: true}, "balanced", ice)
+	if !got.LAN || !got.Blind || got.LANIP != "" || len(got.ICEServers) != 1 || got.Mode != proto.ModeControl {
+		t.Fatalf("grant %+v", got)
+	}
+}
+
+func TestBlindConfigRejectsAPlainOrigin(t *testing.T) {
+	f := blindFixture(t, "a", "windows", true)
+	if err := f.startBlind("http://sig.example.test"); err == nil {
+		t.Fatal("accepted a plain origin")
+	}
+	if f.blind.site != nil {
+		t.Fatal("site was set")
+	}
+	f.configureBlind("http://sig.example.test")
+	if e := waitBlind(t, f, "", "blind-error"); e["reason"] != "unavailable" || e["origin"] != "http://sig.example.test" {
+		t.Fatal(e)
+	}
+	f.blindPair(command{Ticket: strings.Repeat("a", 64), Device: Device{Pin: strings.Repeat("b", 64)}})
+	if e := waitBlind(t, f, "", "blind-error"); e["reason"] != "invalid" || e["origin"] != "http://sig.example.test" {
+		t.Fatal(e)
+	}
+}
+
+func TestBlindDisabledKeepsSessionsLocal(t *testing.T) {
+	_, server := newBlindRelay(t)
+	a, b := blindFixture(t, "a", "windows", true), blindFixture(t, "b", "windows", true)
+	enableBlind(t, a, server)
+	enableBlind(t, b, server)
+	blindPair(t, a, b)
+	a.configureBlind("")
+	a.mu.Lock()
+	active := a.blind.site != nil || a.blind.links[b.self.ID].presence != nil
+	a.mu.Unlock()
+	if active {
+		t.Fatal("site survived disabling")
+	}
+	b.configureBlind("")
+}
+
+func TestBlindMutualUnpairOnline(t *testing.T) {
+	for _, initiatorIsHost := range []bool{true, false} {
+		name := "mobile-initiates"
+		if initiatorIsHost {
+			name = "host-initiates"
+		}
+		t.Run(name, func(t *testing.T) {
+			_, server := newBlindRelay(t)
+			mobile, host := blindFixture(t, "a", "android", false), blindFixture(t, "b", "windows", true)
+			enableBlind(t, mobile, server)
+			enableBlind(t, host, server)
+			blindPair(t, mobile, host)
+
+			initiator, other := mobile, host
+			if initiatorIsHost {
+				initiator, other = host, mobile
+			}
+			initiator.forget(other.self.ID)
+			initiator.event(t, "forgot")
+			if e := waitBlind(t, other, initiator.self.ID, "unpaired"); e["id"] != initiator.self.ID {
+				t.Fatalf("unexpected unpaired event: %v", e)
+			}
+			if e := waitBlind(t, initiator, other.self.ID, "revoked-done"); e["id"] != other.self.ID {
+				t.Fatalf("unexpected revoked-done event: %v", e)
+			}
+			if _, ok := other.peer(initiator.self.ID); ok {
+				t.Fatal("other peer kept binding")
+			}
+			other.mu.Lock()
+			hasLink := other.blind.links[initiator.self.ID] != nil
+			other.mu.Unlock()
+			if hasLink {
+				t.Fatal("other peer kept blind link")
+			}
+			if initiatorIsHost {
+				// Host was online to mobile, so mobile must also have seen online: false.
+				mobile.mu.Lock()
+				hasRev := mobile.revoked[host.self.ID] != nil
+				mobile.mu.Unlock()
+				if hasRev {
+					t.Fatal("mobile should not queue revocation when unpaired remotely")
+				}
+			}
+		})
+	}
+}
+
+func TestBlindMutualUnpairOfflineSyncsOnReconnect(t *testing.T) {
+	_, server := newBlindRelay(t)
+	a, b := blindFixture(t, "a", "windows", true), blindFixture(t, "b", "windows", true)
+	enableBlind(t, a, server)
+	enableBlind(t, b, server)
+	blindPair(t, a, b)
+
+	b.configureBlind("")
+	requirePresence(t, a, b, false)
+
+	a.forget(b.self.ID)
+	a.event(t, "forgot")
+	if !a.isRevoked(b.self.ID, b.self.Pin) {
+		t.Fatal("expected pending revocation while peer offline")
+	}
+
+	enableBlind(t, b, server)
+	waitBlind(t, b, a.self.ID, "unpaired")
+	waitBlind(t, a, b.self.ID, "revoked-done")
+	if _, ok := b.peer(a.self.ID); ok {
+		t.Fatal("b remained paired after reconnecting")
+	}
+	if a.isRevoked(b.self.ID, b.self.Pin) {
+		t.Fatal("a retained revocation after delivery")
+	}
+}
+
+func TestBlindMutualUnpairBothOffline(t *testing.T) {
+	_, server := newBlindRelay(t)
+	a, b := blindFixture(t, "a", "windows", true), blindFixture(t, "b", "windows", true)
+	enableBlind(t, a, server)
+	enableBlind(t, b, server)
+	blindPair(t, a, b)
+
+	a.configureBlind("")
+	b.configureBlind("")
+
+	a.forget(b.self.ID)
+	b.forget(a.self.ID)
+	a.event(t, "forgot")
+	b.event(t, "forgot")
+
+	enableBlind(t, a, server)
+	enableBlind(t, b, server)
+	waitBlind(t, a, b.self.ID, "revoked-done")
+	waitBlind(t, b, a.self.ID, "revoked-done")
+	if a.isRevoked(b.self.ID, b.self.Pin) || b.isRevoked(a.self.ID, a.self.Pin) {
+		t.Fatal("revocations remained pending after both reconnected")
+	}
+}
+
+func TestBlindRepairAfterUnpairClearsRevocation(t *testing.T) {
+	_, server := newBlindRelay(t)
+	a, b := fixtureFor(t, "a"), fixtureFor(t, "b")
+	a.mu.Lock()
+	a.blind.host = true
+	a.mu.Unlock()
+	b.mu.Lock()
+	b.blind.host = true
+	b.mu.Unlock()
+	enableBlind(t, a, server)
+	enableBlind(t, b, server)
+	blindPair(t, a, b)
+
+	b.configureBlind("")
+	requirePresence(t, a, b, false)
+	a.forget(b.self.ID)
+	a.event(t, "forgot")
+	if !a.isRevoked(b.self.ID, b.self.Pin) {
+		t.Fatal("expected pending revocation")
+	}
+
+	// Re-pair over LAN before b reconnects to blind.
+	b.mu.Lock()
+	b.lastPrompt = time.Time{}
+	b.mu.Unlock()
+	pairFixtures(t, a, b, true)
+	if a.isRevoked(b.self.ID, b.self.Pin) {
+		t.Fatal("re-pairing did not clear pending revocation")
+	}
+	enableBlind(t, b, server)
+	requirePresence(t, a, b, true)
+	if _, ok := a.peer(b.self.ID); !ok {
+		t.Fatal("new pairing was dropped by stale revocation")
+	}
+	if _, ok := b.peer(a.self.ID); !ok {
+		t.Fatal("b dropped new pairing")
+	}
+}

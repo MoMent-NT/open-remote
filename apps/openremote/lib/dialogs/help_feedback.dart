@@ -6,9 +6,9 @@
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:openremote_ui/openremote_ui.dart';
-import 'package:package_info_plus/package_info_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../app_version.dart';
 import '../attribution.dart';
 import '../logging/export_tile.dart';
 import '../strings.dart';
@@ -99,7 +99,7 @@ class HelpFeedbackContent extends StatelessWidget {
   Future<void> _reportBug(BuildContext context) async {
     var version = '', build = '';
     try {
-      final info = await PackageInfo.fromPlatform();
+      final info = await readAppPackageInfo();
       version = info.version;
       build = info.buildNumber;
     } catch (_) {

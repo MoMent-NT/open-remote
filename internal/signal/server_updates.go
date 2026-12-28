@@ -18,7 +18,7 @@ import (
 const (
 	defaultServerUpdateInterval      = 6 * time.Hour
 	defaultServerUpdateRetryInterval = 15 * time.Minute
-	defaultServerReleasePageTemplate = "https://github.com/pepedd864/open-remote-releases/releases/tag/{tag}"
+	defaultServerReleasePageTemplate = "https://github.com/MoMent-NT/open-remote/releases/tag/{tag}"
 	maxServerUpdateNotesBytes        = 32 * 1024
 )
 

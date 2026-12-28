@@ -185,7 +185,7 @@ void main() {
         for (final label in ['官网', 'GitHub', '开源许可与署名']) {
           expect(find.widgetWithText(ORButton, label), findsOneWidget);
         }
-        expect(find.text('https://github.com/pepedd864/open-remote'), findsNothing);
+        expect(find.text('https://github.com/MoMent-NT/open-remote'), findsNothing);
         expect(find.text('Copyright (c) 2026 pepedd864'), findsOneWidget);
         expect(multiWindowCalls, isEmpty);
 

@@ -130,7 +130,11 @@ class _OUUnderlineFieldState extends State<ORUnderlineField> {
   Widget build(BuildContext context) {
     final c = context.or.colors;
     final t = context.or.text;
-    final style = t.body.copyWith(fontWeight: FontWeight.w400, fontSize: 15);
+    final style = t.body.copyWith(
+      fontWeight: FontWeight.w400,
+      fontSize: 15,
+      leadingDistribution: TextLeadingDistribution.even,
+    );
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -148,13 +152,23 @@ class _OUUnderlineFieldState extends State<ORUnderlineField> {
                 inputFormatters: widget.inputFormatters,
                 textInputAction: widget.textInputAction,
                 autocorrect: false,
+                maxLines: 1,
+                textAlign: TextAlign.start,
+                textAlignVertical: TextAlignVertical.center,
+                strutStyle: StrutStyle.fromTextStyle(
+                  style,
+                  forceStrutHeight: true,
+                  leadingDistribution: TextLeadingDistribution.even,
+                ),
                 style: style,
                 cursorColor: c.accent,
                 cursorWidth: 1.5,
                 decoration: InputDecoration(
                   isCollapsed: true,
                   border: InputBorder.none,
+                  visualDensity: VisualDensity.standard,
                   hintText: widget.placeholder,
+                  hintMaxLines: 1,
                   hintStyle: style.copyWith(color: c.textTertiary),
                   contentPadding: const EdgeInsets.symmetric(
                     vertical: ORSpace.sm + 3,

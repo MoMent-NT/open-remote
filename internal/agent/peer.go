@@ -171,7 +171,7 @@ func newSender(loopback, loopbackOnly bool, approved sigproto.Message, profile s
 		// Without negotiated restart, Pion otherwise waits two seconds even
 		// when a working relay is the only valid pair. Leave restart, display
 		// and forced-relay settings unchanged.
-		if !approved.ICERestart && !approved.RelayOnly && (approved.Mode == sigproto.ModeControl || approved.Mode == sigproto.ModeView) {
+		if !approved.ICERestart && !approved.Blind && !approved.RelayOnly && (approved.Mode == sigproto.ModeControl || approved.Mode == sigproto.ModeView) {
 			settings.SetRelayAcceptanceMinWait(150 * time.Millisecond)
 		}
 	}

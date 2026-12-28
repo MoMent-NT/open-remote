@@ -230,7 +230,7 @@ class ReleaseInstaller {
     if (aptGet == null) return LinuxInstallOutcome.failed;
 
     final debPath = await archive.resolveSymbolicLinks();
-    if (!debPath.startsWith('/') || !debPath.endsWith('.deb')) {
+    if (!File(debPath).isAbsolute || !debPath.endsWith('.deb')) {
       return LinuxInstallOutcome.failed;
     }
     final executable = await _currentExecutablePath();

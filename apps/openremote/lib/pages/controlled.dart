@@ -78,7 +78,7 @@ class ControlledPage extends StatelessWidget {
                 children: [
                   ORSectionHeader(
                     title: g.incoming?.local == true
-                        ? s.lanPairTitle
+                        ? s.pairedDevice
                         : s.accountDevices,
                   ),
                   ORListGroup(children: rows),
@@ -123,7 +123,7 @@ class ControlledPage extends StatelessWidget {
                 ],
                 ORSectionHeader(
                   title: g.incoming?.local == true
-                      ? s.lanPairTitle
+                      ? s.pairedDevice
                       : s.accountDevices,
                 ),
                 ORListGroup(children: rows),

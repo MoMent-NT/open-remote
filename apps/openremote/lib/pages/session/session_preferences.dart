@@ -16,6 +16,7 @@ class SessionPreferenceHost {
   const SessionPreferenceHost.assist(this.server, this.id) : _kind = 'assist';
 
   static SessionPreferenceHost? fromTarget(RemoteTarget? target) {
+    if (target?.temporary == true) return null;
     if (target == null) return null;
     if (target.isAssist) {
       return SessionPreferenceHost.assist(target.server, target.assistTarget!);

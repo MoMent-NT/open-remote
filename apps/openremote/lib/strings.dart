@@ -53,8 +53,8 @@ class S {
     'This device can run commands as the current user and view its own terminal history.',
   );
   String get lanReplaceHint => _t(
-    '接受后，这台电脑将断开当前的局域网会话，再交给新设备。拒绝会保留原连接。',
-    'Accepting ends the current LAN session before connecting this device. Denying keeps the current session.',
+    '接受后，这台电脑将断开当前的配对会话，再交给新设备。拒绝会保留原连接。',
+    'Accepting ends the current paired session before connecting this device. Denying keeps the current session.',
   );
   String get lanInUse => _t('局域网会话', 'LAN session');
   String get accountReplaceHint => _t(
@@ -73,6 +73,143 @@ class S {
   );
   String get lanOnly => _t('仅局域网', 'LAN only');
   String get lanUsable => _t('局域网', 'LAN');
+  String get pairedDevice => _t('已配对设备', 'Paired device');
+  String get blindRoute => _t('跨网', 'Remote');
+  String get blindSession => _t('跨网配对会话', 'Remote paired session');
+  String get blindReplace => _t(
+    '连接后将断开当前配对会话。',
+    'Connecting will end the current paired session.',
+  );
+  String get blindTitle => _t('无账号跨网连接', 'Remote access without an account');
+  String get crossNetTitle => _t('跨网连接', 'Cross-network');
+  String get blindInviteCardHint => _t(
+    '生成 8 位跨网绑定码和二维码，5 分钟内有效，仅可使用一次。绑定后可长期跨网连接。',
+    'Create an 8-digit pairing code and QR code, valid once for 5 minutes. Paired devices stay connected across networks.',
+  );
+  String get blindInviteHostUnsupported => _t(
+    '当前设备暂不支持作为被控端创建绑定码',
+    'This device cannot host cross-network pairing codes',
+  );
+  String get blindBindTitle => _t('设备绑定', 'Bind device');
+  String get blindBindHint => _t(
+    '输入对方的 8 位跨网绑定码或绑定链接以绑定设备，不可用于一次性远程协助。',
+    'Enter the other device’s 8-digit pairing code or binding link. Not for one-time remote assist.',
+  );
+  String get blindBindCode => _t('8 位绑定码或绑定链接', '8-digit pairing code or link');
+  String get blindBindAction => _t('绑定设备', 'Bind device');
+  String get blindBindOnlyError => _t(
+    '此处仅支持跨网绑定码，临时共享码请前往「远程协助」使用',
+    'Only pairing codes or binding links are accepted here. Use Remote assist for one-time share codes.',
+  );
+  String get blindBindInvalid => _t(
+    '请输入有效的 8 位绑定码或绑定链接',
+    'Enter a valid 8-digit pairing code or binding link',
+  );
+  String get blindAssistThisDevice => _t(
+    '当前设备的临时共享码',
+    'This device’s temporary share code',
+  );
+  String get blindAssistCodeHint => _t(
+    '9 位临时共享码，10 分钟内有效，用完即弃、不绑定设备。',
+    '9-digit temporary share code. Valid once for 10 minutes without pairing.',
+  );
+  String get blindAssistGenerating => _t(
+    '正在生成临时共享码…',
+    'Generating temporary share code…',
+  );
+  String get blindAssistEmpty => _t(
+    '临时共享码已使用或已失效，点击刷新重新生成',
+    'Temporary share code used or expired. Refresh to create a new one.',
+  );
+  String get blindAssistHostUnsupported => _t(
+    '当前设备暂不支持作为被控端生成临时共享码',
+    'This device cannot host temporary remote assist sessions',
+  );
+  String get blindAssistRefreshCode => _t(
+    '刷新临时共享码',
+    'Refresh temporary share code',
+  );
+  String get blindAssistCopyCode => _t('复制共享码', 'Copy share code');
+  String get blindAssistPartnerTitle => _t(
+    '连接对方的临时共享码',
+    'Connect with a temporary share code',
+  );
+  String get blindAssistPartnerHint => _t(
+    '输入对方提供的 9 位临时共享码，核对一致后开始一次性远程协助。',
+    'Enter the 9-digit temporary share code from the other device to start a one-time remote assist session.',
+  );
+  String get blindAssistCodePlaceholder => _t(
+    '输入 9 位临时共享码',
+    'Enter 9-digit temporary share code',
+  );
+  String get blindAssistOnlyError => _t(
+    '请输入有效的 9 位临时共享码，绑定码请前往「无账号跨网连接」使用',
+    'Enter a valid 9-digit temporary share code. Use accountless remote access for binding codes.',
+  );
+  String get blindShareManagePermissions => _t('管理权限', 'Manage permissions');
+  String get blindSharePermissionsHint => _t(
+    '勾选为可用，远程协助连接时生效',
+    'Checked permissions are enabled for remote assist',
+  );
+  String get blindPermClipboard => _t('剪切板', 'Clipboard');
+  String get blindPermAudio => _t('音频', 'Audio');
+  String get blindPermFiles => _t('文件传输', 'File transfer');
+  String get blindPermMicrophone => _t('麦克风', 'Microphone');
+  String get blindPermGamepad => _t('虚拟手柄', 'Gamepad');
+  String blindShareAllowedSummary(String items) => _t(
+    '已允许：$items',
+    'Allowed: $items',
+  );
+  String get blindShareAllowedNone => _t(
+    '仅允许远程控制（未开启附加权限）',
+    'Remote control only (no extra permissions)',
+  );
+  String get blindOff => _t('已关闭', 'Off');
+  String blindStatus(int count) => _t(
+    '已开启 · $count 台设备跨网在线',
+    'Enabled · $count paired devices online remotely',
+  );
+  String get blindPermissions => _t(
+    '开启后，已配对设备会自动上线，可按原配对权限跨网远控、观看、传输文件和使用终端。优先使用局域网。',
+    'Paired devices come online automatically and keep their existing permissions for control, viewing, files and terminal access across networks. LAN takes priority.',
+  );
+  String get blindLanOnly => _t(
+    '设备资料、壁纸、应用列表和电源操作仅限局域网。',
+    'Device info, wallpaper, app lists and power controls require LAN.',
+  );
+  String get blindInvite => _t('创建跨网绑定码', 'Create a pairing code');
+  String get blindShare => _t('一次性临时共享', 'Share once');
+  String get blindCopyShare => _t('复制临时码', 'Copy one-time code');
+  String get blindCompare => _t('请核对两端的数字是否一致', 'Check that both codes match');
+  String get blindShareHint => _t(
+    '9 位临时码，10 分钟内有效。关闭窗口会取消邀请。',
+    'The 9-digit code expires in 10 minutes. Closing this dialog cancels it.',
+  );
+  String get blindShareScope => _t(
+    '双方核对并确认后立即允许本次远控，不再询问。禁止文件传输、剪贴板同步、音频、终端和无人值守访问。结束后授权失效，不绑定设备。',
+    'Once both sides confirm the codes match, remote control starts without another prompt. No file transfers, clipboard sync, audio, terminal or unattended access. Access ends with this session. Devices are not paired.',
+  );
+  String get blindShareMatch => _t('一致，允许一次远控', 'Codes match, allow once');
+  String get blindCode => _t('绑定码、临时码或邀请链接', 'Pairing code, one-time code or link');
+  String get blindInviteHint => _t(
+    '8 位绑定码，5 分钟内有效，仅可使用一次。仅分享给要配对的设备。关闭窗口会取消邀请。',
+    'Share this 8-digit code only with the device you want to pair. Valid once for 5 minutes. Closing this dialog cancels it.',
+  );
+  String get blindJoin => _t('使用跨网邀请', 'Use a remote invitation');
+  String get blindJoinHint => _t(
+    '输入对方的 8 位绑定码或 9 位临时码，也可以粘贴邀请链接。',
+    'Enter the 8-digit pairing code or 9-digit one-time code, or paste the invitation link.',
+  );
+  String get blindNeedsOrigin => _t(
+    '请先开启无账号跨网连接',
+    'Turn on remote access without an account first',
+  );
+  String get blindUnavailable => _t(
+    '跨网连接暂不可用，请检查网络后重试',
+    'Remote access unavailable. Check the network and try again',
+  );
+  String get blindExpired => _t('邀请已失效，请重新创建', 'Invitation expired. Create a new one');
+  String get blindInvalid => _t('跨网邀请无效，请检查数字码或链接', 'Invalid invitation. Check the code or link.');
   String get copyAddress => _t('复制地址', 'Copy address');
   String get lanNearby => _t('附近的设备', 'Nearby devices');
   String get lanRecent => _t('最近设备', 'Recent devices');
@@ -115,12 +252,12 @@ class S {
   String get turnOn => _t('开启', 'Turn on');
   String get turnOff => _t('关闭', 'Turn off');
   String get lanWelcome => _t(
-    '登录后可跨网访问，局域网内可直接配对',
-    'Sign in for remote access or pair locally',
+    '无需登录即可通过局域网配对或跨网连接设备',
+    'Pair over LAN or connect across networks without signing in.',
   );
   String get lanSignInHint => _t(
-    '登录后可跨网访问设备',
-    'Sign in for remote access',
+    '登录后可访问账号内的设备',
+    'Sign in to access devices on your account',
   );
   String get lanChoose => _t(
     '局域网内可直接配对，无需登录',
@@ -190,6 +327,9 @@ class S {
     'Connect both devices to the same LAN or VPN',
   );
   String lanFailureFor(String? reason) => switch (reason) {
+    'unavailable' => blindUnavailable,
+    'expired' => blindExpired,
+    'invalid' => blindInvalid,
     'closed' => _t(
       '被控端近期拒绝过配对，请在被控端打开「本机配对码与地址」后重试',
       'Recently refused. Open "Pairing code and address" on the host, then retry',
@@ -266,16 +406,16 @@ class S {
     'Shares device info & wallpaper preview',
   );
   String get lanHint => _t(
-    '登录可跨网访问，局域网可直接配对',
-    'Sign in remotely or pair locally',
+    '无需登录即可配对和跨网连接',
+    'Pair and connect remotely without signing in',
   );
   String lanForgetText(String name) => _t(
-    '将断开与「$name」的局域网连接。账号中的设备不受影响。',
-    'Disconnect local sessions with $name? Account devices are unaffected.',
+    '将取消与「$name」的配对，并断开通过配对建立的连接。账号中的设备不受影响。',
+    'Unpair and disconnect paired sessions with $name? Account devices are unaffected.',
   );
   String lanExit(String names) => _t(
-    '退出后，已配对的设备仍可通过局域网连接。$names',
-    'Paired devices will remain available on this network. $names',
+    '退出后，已配对设备仍可通过局域网或已启用的跨网连接访问。$names',
+    'Paired devices keep LAN access and any enabled remote access. $names',
   );
 
   String get myDevices => _t('我的设备', 'My devices');

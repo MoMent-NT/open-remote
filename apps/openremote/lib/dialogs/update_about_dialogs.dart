@@ -11,6 +11,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:openremote_ui/openremote_ui.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
+import '../app_version.dart';
 import '../attribution.dart';
 import '../release_updates.dart';
 import '../state.dart';
@@ -111,7 +112,9 @@ class _UpdateDialogState extends State<_UpdateDialog>
   String _formatVersion(String version, String? buildNumber) {
     final v = version.startsWith('v') || version.startsWith('V')
         ? 'V${version.substring(1)}'
-        : 'V$version';
+        : RegExp(r'^\d').hasMatch(version)
+        ? 'V$version'
+        : version;
     return buildNumber == null || buildNumber.isEmpty ? v : '$v ($buildNumber)';
   }
 
@@ -750,11 +753,11 @@ class AboutContent extends StatelessWidget {
         false;
     Future<void> openProject(bool source) => openProjectLink(
       context,
-      source ? sourceUrl : 'https://github.com/pepedd864/open-remote-releases',
+      source ? sourceUrl : '$sourceUrl/releases',
     );
 
     final versionInfo = FutureBuilder<PackageInfo>(
-      future: PackageInfo.fromPlatform(),
+      future: readAppPackageInfo(),
       builder: (context, snapshot) {
         final build = snapshot.data;
         final version = build?.version ?? initialVersion ?? '';
@@ -926,7 +929,7 @@ class UpdatePage extends StatefulWidget {
 
 class _UpdatePageState extends State<UpdatePage> {
   late final _buildInfo =
-      widget.updates?.readInstalledBuild() ?? PackageInfo.fromPlatform();
+      widget.updates?.readInstalledBuild() ?? readAppPackageInfo();
   String? _openPageNotice;
 
   @override

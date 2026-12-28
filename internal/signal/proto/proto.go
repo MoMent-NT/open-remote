@@ -93,7 +93,7 @@ func HasTURN(servers []ICEServer) bool {
 // DirectOnly reports a session through a server that offers no relay, where a
 // failed direct connection has nothing to fall back to.
 func DirectOnly(accepted Message) bool {
-	return !accepted.LAN && !HasTURN(accepted.ICEServers)
+	return (!accepted.LAN || accepted.Blind) && !HasTURN(accepted.ICEServers)
 }
 
 // DirectOnlyFailure is what the user reads when such a connection fails.
@@ -262,6 +262,8 @@ type Message struct {
 	PathReport  *PathReport `json:"pathReport,omitempty"`
 	// Issued by the authenticated loopback adapter, never by the account server.
 	LAN               bool               `json:"lan,omitempty"`
+	Temporary         bool               `json:"temporary,omitempty"`
+	Blind             bool               `json:"blind,omitempty"`
 	LANIP             string             `json:"lanIp,omitempty"`
 	GatherMs          *int64             `json:"gatherMs,omitempty"`
 	RelayMs           *int64             `json:"relayMs,omitempty"`
@@ -299,6 +301,8 @@ type Message struct {
 	RelayOnly         bool               `json:"relayOnly,omitempty"`
 	RelayVideoBitrate int                `json:"relayVideoBitrate,omitempty"`
 	Audio             bool               `json:"audio,omitempty"`
+	Microphone        bool               `json:"microphone,omitempty"`
+	Gamepad           bool               `json:"gamepad,omitempty"`
 	Profile           string             `json:"profile,omitempty"`
 	Clipboard         bool               `json:"clipboard,omitempty"`
 	Files             bool               `json:"files,omitempty"`

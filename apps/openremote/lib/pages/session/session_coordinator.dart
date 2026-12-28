@@ -418,7 +418,7 @@ class SessionCoordinator extends ChangeNotifier {
 
   void toggleViewMode() {
     final current = _remote;
-    if (current == null) return;
+    if (current == null || current.temporary) return;
     displays.reset();
     launcher.reset();
     _remote = current.withMode(viewOnly ? 'control' : 'view');

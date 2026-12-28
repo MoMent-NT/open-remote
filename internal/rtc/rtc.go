@@ -44,13 +44,14 @@ func ConfigureNomination(se *webrtc.SettingEngine, msg sigproto.Message, account
 	if msg.Trickle && !msg.Handoff {
 		filterPaths(se)
 	}
-	if account && msg.ICERestart {
+	fast := account && msg.ICERestart || msg.LAN && msg.Blind
+	if fast {
 		// Recover a lost initial handshake flight without waiting a full second.
 		se.SetDTLSRetransmissionInterval(250 * time.Millisecond)
 	}
 	if msg.RelayOnly {
 		se.SetRelayAcceptanceMinWait(0)
-	} else if account && msg.ICERestart {
+	} else if fast {
 		// Nominate working direct pairs before TURN. Pion otherwise holds
 		// server/peer reflexive candidates for 500/1000 ms.
 		se.SetSrflxAcceptanceMinWait(100 * time.Millisecond)
@@ -82,14 +83,14 @@ func RestrictToLoopback(settings *webrtc.SettingEngine) {
 // (STUN is untouched). TCP can be faster on networks that throttle UDP.
 // If filtering would remove all TURN URLs, keep the offered set unchanged.
 func PeerConfig(msg sigproto.Message) webrtc.Configuration {
-	if msg.LAN {
+	if msg.LAN && !msg.Blind {
 		return webrtc.Configuration{}
 	}
 	return peerConfig(msg, strings.ToLower(strings.TrimSpace(appenv.Get("RELAY_TRANSPORT"))))
 }
 
 func pairedDesktop(msg sigproto.Message) bool {
-	return msg.LAN && (msg.Mode == sigproto.ModeView || msg.Mode == sigproto.ModeControl)
+	return msg.LAN && !msg.Blind && (msg.Mode == sigproto.ModeView || msg.Mode == sigproto.ModeControl)
 }
 
 // InitialPeerTimeout keeps the previous 3+8 second startup budget on a
@@ -105,6 +106,14 @@ func InitialPeerTimeout(msg sigproto.Message, otherwise time.Duration) time.Dura
 // RestrictLAN binds media to the address of the authenticated signaling socket.
 func RestrictLAN(se *webrtc.SettingEngine, msg sigproto.Message) {
 	if !msg.LAN {
+		return
+	}
+	if msg.Blind {
+		// 跨网配对会话仅使用物理网络上的 UDP 候选。
+		filterPaths(se)
+		se.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeUDP4, webrtc.NetworkTypeUDP6})
+		se.SetIncludeLoopbackCandidate(false)
+		se.SetICEMulticastDNSMode(ice.MulticastDNSModeDisabled)
 		return
 	}
 	// Paired desktops cannot renegotiate ICE. Keep the selected pair for a

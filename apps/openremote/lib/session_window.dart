@@ -24,6 +24,7 @@ import 'file_transfer/file_transfer_service.dart';
 import 'file_transfer/file_transfer_window.dart';
 import 'file_transfer/transfer_locations.dart';
 import 'logging/app_logger.dart';
+import 'lan_directory.dart' show LanPeer;
 import 'mock.dart';
 import 'pages/assist_recents.dart';
 import 'pages/notifications.dart';
@@ -186,9 +187,51 @@ Future<void> openRemoteSession(
     }
   }
   if (!context.mounted) return;
+  return _openInline(context, device, remote, preferenceHost,
+      view: view, launchApp: launchApp, connectionClock: connectionClock);
+}
+
+Future<void> openSharedSession(BuildContext context, LanPeer peer, String token) async {
+  final state = AppScope.of(context);
+  final source = state.client.device?.id;
+  if (source == null || !state.lan.ready || !state.lan.blindEnabled) return;
+  final allowFiles = state.lan.activeSharePermissions.files;
+  final device = MockDevice.fromRemote(RemoteDevice(
+    id: peer.id, name: peer.name, platform: peer.platform,
+    online: true, busy: false, accepts: true, filesOnline: allowFiles,
+  ));
+  final target = RemoteTarget(
+    server: state.lan.origin,
+    source: source,
+    target: peer.id,
+    platform: peer.platform,
+    token: token,
+    mode: 'control',
+    temporary: true,
+    allowFiles: allowFiles,
+  );
+  try {
+    await _openInline(context, device, target, null);
+  } finally {
+    state.lan.releaseSharedViewer(peer.id, token);
+  }
+}
+
+Future<void> _openInline(
+  BuildContext context, MockDevice device, RemoteTarget? remote,
+  SessionPreferenceHost? preferenceHost, {
+  bool view = false, QuickLaunchApp? launchApp, Stopwatch? connectionClock,
+}) async {
+  final g = AppScope.of(context);
+  final appearance = g.appearance;
+  final phone = context.or.metrics.isMobileLayout;
   final key = (g, device.id);
   final existing = _inlineSessions[key];
   if (existing != null && existing.$1.isActive) {
+    if (remote?.temporary == true) {
+      showOUToast(context, S.of(context).lanFailure);
+      return;
+    }
     SessionControl.reopen(device.id);
     if (launchApp != null) existing.$2.request(launchApp);
     existing.$1.navigator?.popUntil((route) => identical(route, existing.$1));
@@ -206,7 +249,7 @@ Future<void> openRemoteSession(
               connectionClock: connectionClock,
               deviceName: device.name,
               seed: device.seed,
-              wallpaper: g.wallpaperOf(device),
+              wallpaper: remote?.temporary == true ? null : g.wallpaperOf(device),
               remote: remote,
               preferenceHost: preferenceHost,
               viewOnly: view,
@@ -234,7 +277,7 @@ Future<void> openRemoteSession(
                 connection: connection,
                 deviceName: device.name,
                 seed: device.seed,
-                wallpaper: g.wallpaperOf(device),
+                wallpaper: remote?.temporary == true ? null : g.wallpaperOf(device),
                 connecting: true,
                 remote: remote,
                 preferenceHost: preferenceHost,
@@ -255,10 +298,17 @@ Future<void> openRemoteSession(
     ),
   );
   _inlineSessions[key] = (route, launcher);
+  void endShare(String id, String token) {
+    if (id == device.id && token == remote?.token && route.isActive) {
+      route.navigator?.removeRoute(route);
+    }
+  }
+  if (remote?.temporary == true) g.lan.sharedViewerEnded = endShare;
   try {
     await Navigator.of(context, rootNavigator: true).push(route);
     await route.completed;
   } finally {
+    if (g.lan.sharedViewerEnded == endShare) g.lan.sharedViewerEnded = null;
     if (identical(_inlineSessions[key]?.$1, route)) _inlineSessions.remove(key);
     launcher.dispose();
   }

@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// OpenRemote original portions only. Copyright (c) 2026 pepedd864.
+// See LICENSE and NOTICE (GPLv3 section 7(b) attribution). No warranty.
+// Third-party materials retain their own licenses. See THIRD_PARTY.md.
+
+import 'package:package_info_plus/package_info_plus.dart';
+
+const appVersion = 'MF0.1.0-B';
+const appBuildNumber = '126';
+
+/// Reads platform package info and normalizes version/build to [appVersion]
+/// and [appBuildNumber] so both Android and prebuilt Windows runners display
+/// and report the same release version.
+Future<PackageInfo> readAppPackageInfo() async {
+  final info = await PackageInfo.fromPlatform();
+  if (info.version == appVersion && info.buildNumber == appBuildNumber) {
+    return info;
+  }
+  return PackageInfo(
+    appName: info.appName,
+    packageName: info.packageName,
+    version: appVersion,
+    buildNumber: appBuildNumber,
+    buildSignature: info.buildSignature,
+    installerStore: info.installerStore,
+  );
+}

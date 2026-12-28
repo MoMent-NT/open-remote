@@ -8,8 +8,8 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:openremote_native/openremote_native.dart';
-import 'package:package_info_plus/package_info_plus.dart';
 
+import '../app_version.dart';
 import 'app_logger.dart';
 import 'session_data.dart';
 
@@ -22,7 +22,7 @@ void logSessionStart(String role) {
 }
 
 Future<void> _versions(String role) async {
-  final app = await PackageInfo.fromPlatform();
+  final app = await readAppPackageInfo();
   final details = await OpenRemoteNative.deviceDetails();
   AppLogger.log('versions', {
     'side': 'local',

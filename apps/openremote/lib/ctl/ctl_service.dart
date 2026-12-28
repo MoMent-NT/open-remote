@@ -78,8 +78,10 @@ class CtlService {
           'paired': state.lan.paired.containsKey(d.id),
           'lanBusy': state.localSession(d),
           'nearby': state.lan.seen.containsKey(d.id),
-          'lanReachable': state.lan.access(d.id) != null,
-          'preferLan': !d.isThis && state.useLan(d.id),
+          'lanReachable': state.lan.ready && state.lan.paired[d.id]?.lanOnline == true,
+          'preferLan': !d.isThis && state.useLan(d.id) && !state.useBlind(d.id),
+          'blindReachable': state.lan.paired[d.id]?.blindOnline == true,
+          'preferBlind': !d.isThis && state.useBlind(d.id),
         },
       };
 
@@ -133,11 +135,11 @@ class CtlService {
     if (!state.showDevices) throw CtlError('还没有登录');
     final device = _resolve(args['device'] as String?);
     if (!state.loggedIn && !state.useLan(device.id)) {
-      throw CtlError('局域网设备未配对或不在线');
+      throw CtlError('设备未配对或不在线');
     }
     if (device.isThis) throw CtlError('不能连接本机');
     if (state.sessionUnavailable(device)) {
-      throw CtlError(state.localSession(device) ? '设备正在局域网中使用' : '设备正通过账号连接');
+      throw CtlError(state.localSession(device) ? '设备正通过配对连接' : '设备正通过账号连接');
     }
     if (!device.controllable) throw CtlError('${device.name} 不在线');
     final context = rootNavigatorKey.currentContext;

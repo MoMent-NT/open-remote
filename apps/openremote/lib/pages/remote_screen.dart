@@ -220,6 +220,8 @@ class RemoteScreenState extends State<RemoteScreen>
     onSend: (payload) => _viewer?.input(payload),
   );
   SessionClipboard? _clipboard;
+  late bool _audioAllowed = !widget.target.temporary;
+  late bool _clipboardAllowed = !widget.target.temporary;
   Timer? _clipboardNoticeTimer;
   bool _clipboardNotice = false;
   final _clipboardOverlay = GlobalKey();
@@ -485,7 +487,7 @@ class RemoteScreenState extends State<RemoteScreen>
       oldWidget.displays?.removeListener(_onDisplaysChanged);
       widget.displays?.addListener(_onDisplaysChanged);
     }
-    if (oldWidget.muted != widget.muted) {
+    if (_audioAllowed && oldWidget.muted != widget.muted) {
       _viewer?.setMuted(widget.muted);
       if (!widget.muted) _systemAudioNotice.unmuted(context);
     }
@@ -702,9 +704,11 @@ class RemoteScreenState extends State<RemoteScreen>
       widget.multiScreen?.bind(viewer);
       widget.remoteWindows?.bind(viewer, waitForMainFrame: true);
       widget.unlock?.bind(viewer);
-      _clipboard = SessionClipboard(viewer, active: () => _clipboardActive)
-        ..setSyncEnabled(true);
-      if (widget.muted) viewer.setMuted(true);
+      if (!t.temporary || _clipboardAllowed) {
+        _clipboard = SessionClipboard(viewer, active: () => _clipboardActive)
+          ..setSyncEnabled(true);
+      }
+      if (!_audioAllowed || widget.muted) viewer.setMuted(true);
       unawaited(viewer.setSmooth(widget.smooth));
       _events = viewer.events.listen((event) {
         if (_viewer == viewer) _onEvent(event);
@@ -860,7 +864,7 @@ class RemoteScreenState extends State<RemoteScreen>
     if (!mounted) return;
     unawaited(VideoChoice.setSoftwareDecode(on));
     if (_phase != RemotePhase.streaming) return;
-    if (widget.target.isAssist) {
+    if (widget.target.isAssist || widget.target.temporary) {
       final zh = S.of(context).isZh;
       showSessionHint(
         context,
@@ -1226,6 +1230,19 @@ class RemoteScreenState extends State<RemoteScreen>
       case 'accepted':
         _retries = 0;
         _control = e['mode'] == 'control';
+        _audioAllowed = !widget.target.temporary || e['audio'] == true;
+        _clipboardAllowed = !widget.target.temporary || e['clipboard'] == true;
+        final viewer = _viewer;
+        if (viewer != null) {
+          viewer.setMuted(!_audioAllowed || widget.muted);
+          if (_clipboardAllowed && _clipboard == null) {
+            _clipboard = SessionClipboard(viewer, active: () => _clipboardActive)
+              ..setSyncEnabled(true);
+          } else if (!_clipboardAllowed && _clipboard != null) {
+            _clipboard?.close();
+            _clipboard = null;
+          }
+        }
         if (!_control) {
           _pointerLock.unlock(reason: PointerLockReason.viewOnly);
           _nativeTouch.cancelAll();
@@ -1265,7 +1282,7 @@ class RemoteScreenState extends State<RemoteScreen>
             ? assistCodeError(context, e)
             : null;
         final message = codeError ?? e['error'] as String? ?? '连接失败';
-        if (!widget.target.isAssist && _recovery.retry(e)) {
+        if (!widget.target.temporary && !widget.target.isAssist && _recovery.retry(e)) {
           _recovery.begin(_expireRecovery, first: _first);
           _recovery.detail = e['error'] as String?;
           _restart(delay: _recovery.next(immediate: e['errorCode'] == 'session_rejoin'));
@@ -1346,6 +1363,7 @@ class RemoteScreenState extends State<RemoteScreen>
   }
 
   void _restart({Duration delay = const Duration(seconds: 1)}) {
+    if (widget.target.temporary) return;
     _set(_recovery.active ? RemotePhase.switching : RemotePhase.connecting);
     _nativeDisplayNotice.dismiss();
     if (_recovery.active && _video != null && _viewer != null) {

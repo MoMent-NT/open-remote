@@ -27,6 +27,7 @@ bool get desktopFilesSupported =>
 bool supportsFileTarget(RemoteTarget? target) =>
     (desktopFilesSupported || FilesProcess.mobile) &&
     target != null &&
+    (!target.temporary || target.allowFiles) &&
     !const {'ios', 'android', 'web'}.contains(target.platform);
 
 String? filesWindowId(String arguments) {

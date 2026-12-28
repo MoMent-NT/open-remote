@@ -9,6 +9,7 @@ import 'package:openremote_ui/openremote_ui.dart';
 
 import '../logging/export_tile.dart';
 import '../dialogs.dart' show showUpdateDialog;
+import '../lan_ui.dart' show BlindSettingsRow;
 import '../macos_app.dart';
 import '../state.dart';
 import '../strings.dart';
@@ -509,11 +510,16 @@ class _GeneralGroup extends StatelessWidget {
       showChevron: !g.serverLocked,
       onTap: g.serverLocked ? null : () => editServer(context),
     );
+    final network = [
+      if (g.supportsLan) BlindSettingsRow(g.lan, icon: Icons.public),
+      server,
+      if (!kIsWeb) const ExportTile(),
+    ];
     if (MacApp.supported) {
-      return MacGeneralSettings(header: s.general, extraRows: [server, const ExportTile()]);
+      return MacGeneralSettings(header: s.general, extraRows: network);
     }
     if (WinApp.supported) {
-      return DesktopGeneralSettings(header: s.general, extraRows: [server, const ExportTile()]);
+      return DesktopGeneralSettings(header: s.general, extraRows: network);
     }
 
     return ListTileTheme(
@@ -560,8 +566,7 @@ class _GeneralGroup extends StatelessWidget {
                 ),
               ),
             ),
-          server,
-          if (!kIsWeb) const ExportTile(),
+          ...network,
         ],
       ),
     );

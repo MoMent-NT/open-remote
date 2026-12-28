@@ -41,6 +41,15 @@ func (n *node) usageFor(device Device) string {
 
 func (n *node) reserveDesktop(c *wire, p identity, mode string) (*desktopSession, string, error) {
 	n.mu.Lock()
+	if s := c.share; s != nil {
+		defer n.mu.Unlock()
+		if n.blind.share != s || !s.incoming || s.claimed || s.ctx.Err() != nil || s.peer != p || mode != proto.ModeControl || n.active[c.Conn] != p.ID || n.desktop != nil || n.switching || n.usage != "" {
+			return nil, "", errDenied
+		}
+		s.claimed = true
+		n.desktop = &desktopSession{replace: make(chan struct{}), done: make(chan struct{})}
+		return n.desktop, mode, nil
+	}
 	old := n.desktop
 	if n.switching || n.usage == "account" || old != nil && (!old.ready || n.usage != "lan") {
 		n.mu.Unlock()

@@ -759,6 +759,7 @@ class _ORTextFieldState extends State<ORTextField> {
       fontSize: dense ? 13 : 13.5,
       color: c.textPrimary,
       height: 1.25,
+      leadingDistribution: TextLeadingDistribution.even,
     );
 
     return MouseRegion(
@@ -819,22 +820,38 @@ class _ORTextFieldState extends State<ORTextField> {
                 ),
               ),
             Expanded(
-              child: TextField(
-                controller: widget.controller,
-                obscureText: widget.obscure,
-                onChanged: widget.onChanged,
-                onSubmitted: widget.onSubmitted,
-                focusNode: _focusNode,
-                keyboardType: widget.keyboardType,
-                inputFormatters: widget.inputFormatters,
-                autofocus: widget.autofocus,
-                textAlignVertical: TextAlignVertical.center,
-                style: textStyle,
-                cursorColor: c.accent,
-                cursorWidth: 1.5,
-                decoration: InputDecoration.collapsed(
-                  hintText: widget.placeholder,
-                  hintStyle: textStyle.copyWith(color: c.textTertiary),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: TextField(
+                  controller: widget.controller,
+                  obscureText: widget.obscure,
+                  onChanged: widget.onChanged,
+                  onSubmitted: widget.onSubmitted,
+                  focusNode: _focusNode,
+                  keyboardType: widget.keyboardType,
+                  inputFormatters: widget.inputFormatters,
+                  autofocus: widget.autofocus,
+                  maxLines: 1,
+                  textAlign: TextAlign.start,
+                  textAlignVertical: TextAlignVertical.center,
+                  strutStyle: StrutStyle.fromTextStyle(
+                    textStyle,
+                    forceStrutHeight: true,
+                    leadingDistribution: TextLeadingDistribution.even,
+                  ),
+                  style: textStyle,
+                  cursorColor: c.accent,
+                  cursorWidth: 1.5,
+                  decoration: InputDecoration(
+                    isCollapsed: true,
+                    isDense: true,
+                    border: InputBorder.none,
+                    contentPadding: EdgeInsets.zero,
+                    visualDensity: VisualDensity.standard,
+                    hintText: widget.placeholder,
+                    hintMaxLines: 1,
+                    hintStyle: textStyle.copyWith(color: c.textTertiary),
+                  ),
                 ),
               ),
             ),

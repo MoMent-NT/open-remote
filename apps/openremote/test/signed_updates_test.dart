@@ -188,7 +188,7 @@ void main() {
     await updates.check();
     expect(updates.status, UpdateStatus.unavailable);
     expect(updates.release?.tag, 'v0.3.0');
-    expect(events, contains('update_feed_failed jsdelivr signature'));
+    expect(events, contains('update_feed_failed jsdelivr-fastly signature'));
     expect(events, contains('update_feed_failed outdated'));
   });
 
@@ -228,7 +228,6 @@ void main() {
     expect(updates.transfer, UpdateTransfer.ready);
     expect(hosts, ['one.example', 'two.example']);
     expect(events.where((e) => e.startsWith('update_feed ')).toSet(), {
-      'update_feed cnb',
       'update_feed jsdelivr',
       'update_feed jsdelivr-fastly',
       'update_feed github',

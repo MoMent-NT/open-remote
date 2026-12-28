@@ -668,6 +668,21 @@ func (w *hostWorker) runRequest(parent context.Context, request sigproto.Message
 	case <-time.After(45 * time.Second):
 		return fmt.Errorf("本机确认超时")
 	}
+	if request.Temporary {
+		if !request.LAN || !request.Blind || !request.Verified || request.Mode != sigproto.ModeControl {
+			return fmt.Errorf("无效的临时授权")
+		}
+		approval = hostio.Approval{
+			Mode:         approval.Mode,
+			Audio:        approval.Audio && request.Audio,
+			Clipboard:    approval.Clipboard && request.Clipboard,
+			ClipboardV2:  approval.ClipboardV2 && request.Clipboard,
+			Microphone:   approval.Microphone && request.Microphone,
+			Gamepad:      approval.Gamepad && request.Gamepad,
+			Encoders:     approval.Encoders,
+			VideoEncoder: approval.VideoEncoder,
+		}
+	}
 	if display && approval.Mode != "deny" {
 		approval = hostio.Approval{Mode: sigproto.ModeDisplay}
 	}
@@ -695,6 +710,9 @@ func (w *hostWorker) runRequest(parent context.Context, request sigproto.Message
 	}
 	if approved.Mode != approval.Mode || approved.Audio != approval.Audio || approved.Profile != request.Profile || approved.Clipboard != approval.Clipboard || approved.Files != (receiver != nil) {
 		return fmt.Errorf("服务器返回的权限与本机确认不一致")
+	}
+	if approved.Blind != request.Blind || approved.Blind && (!approved.LAN || !request.LAN || config.LoopbackOnly || !sigclient.LocalCapability(config.Origin, registration.Token)) {
+		return fmt.Errorf("跨网配对授权不匹配")
 	}
 	// This permission comes from the original same-account request.
 	approved.Account = !display && request.Account && !request.Assist && hostio.SecureUnlockOrigin(config.Origin)

@@ -741,7 +741,7 @@ extension _SessionStage on _PhoneSessionPageState {
                                     : _offerAutomaticRoute
                                     ? s.useAutomaticRoute
                                     : s.remoteDisplayReconnect,
-                                onRetry: _assistProblem != null
+                                onRetry: _remote?.temporary == true ? null : _assistProblem != null
                                     ? () => _retryAssistCode(_assistProblem!)
                                     : _offerAutomaticRoute
                                     ? () => _setRelay(false)

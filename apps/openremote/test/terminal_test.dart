@@ -133,6 +133,18 @@ void main() {
     expect(await state.requestTerminalAccess('direct', {...event, 'account': true}), isTrue);
     expect((await SharedPreferences.getInstance()).getBool('host.confirmRemoteAccess'), isFalse);
   });
+  test('临时授权只接受已核验且不附带额外权限的本地远控', () {
+    const request = {'kind': 'request', 'mode': 'control', 'verified': true};
+    expect(HostService.canAcceptShare(request), isTrue);
+    expect(HostService.canAcceptShare({...request, 'verified': false}), isFalse);
+    for (final flag in ['files', 'clipboard', 'audio', 'account', 'assist']) {
+      expect(HostService.canAcceptShare({...request, flag: true}), isFalse);
+    }
+    for (final mode in ['view', 'terminal', 'files']) {
+      expect(HostService.canAcceptShare({...request, 'mode': mode}), isFalse);
+    }
+  });
+
   test('direct access requires the right service, transport and verification', () {
     for (final (service, mode) in [
       (HostService.desktop, 'view'),

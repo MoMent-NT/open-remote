@@ -417,3 +417,51 @@ func TestLocalBridgeRebindsAfterSocketReclaim(t *testing.T) {
 	case <-time.After(150 * time.Millisecond):
 	}
 }
+
+func TestMutualUnpairLANOnline(t *testing.T) {
+	a, b := fixtureFor(t, "a"), fixtureFor(t, "b")
+	pairFixtures(t, a, b, true)
+	a.forget(b.self.ID)
+	if e := b.event(t, "unpaired"); e["id"] != a.self.ID {
+		t.Fatalf("unexpected unpaired event: %v", e)
+	}
+	if e := a.event(t, "revoked-done"); e["id"] != b.self.ID {
+		t.Fatalf("unexpected revoked-done event: %v", e)
+	}
+	if _, ok := b.peer(a.self.ID); ok {
+		t.Fatal("b still paired with a")
+	}
+	if a.isRevoked(b.self.ID, b.self.Pin) {
+		t.Fatal("a kept pending revocation after delivery")
+	}
+}
+
+func TestMutualUnpairLANViaProbe(t *testing.T) {
+	for _, visible := range []bool{true, false} {
+		name := "hidden"
+		if visible {
+			name = "visible"
+		}
+		t.Run(name, func(t *testing.T) {
+			a, b := fixtureFor(t, "a"), fixtureFor(t, "b")
+			pairFixtures(t, a, b, true)
+			b.mu.Lock()
+			b.visible = visible
+			b.mu.Unlock()
+			b.forget(a.self.ID)
+			b.event(t, "forgot")
+			if err := a.discover(command{Kind: "probe", Address: b.address}); err != nil {
+				t.Fatalf("probe failed: %v", err)
+			}
+			if e := a.event(t, "unpaired"); e["id"] != b.self.ID {
+				t.Fatalf("unexpected unpaired event: %v", e)
+			}
+			if e := b.event(t, "revoked-done"); e["id"] != a.self.ID {
+				t.Fatalf("unexpected revoked-done event: %v", e)
+			}
+			if _, ok := a.peer(b.self.ID); ok {
+				t.Fatal("a still paired with b")
+			}
+		})
+	}
+}

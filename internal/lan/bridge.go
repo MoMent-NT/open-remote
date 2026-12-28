@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/pepedd864/open-remote/internal/blindsignal"
 	sig "github.com/pepedd864/open-remote/internal/signal/client"
 	"github.com/pepedd864/open-remote/internal/signal/proto"
 	"github.com/pion/sdp/v3"
@@ -53,8 +54,23 @@ func (n *node) bridge(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var dest identity
+	var share *oneTimeShare
+	var shareFiles bool
 	if viewer {
 		n.mu.Lock()
+		if s := n.blind.share; s != nil && !s.incoming && s.ctx.Err() == nil && s.peer.token == token {
+			if !s.claimed {
+				s.claimed = true
+				share = s
+				shareFiles = false
+				dest = s.peer
+				defer n.endShare(s)
+			} else if s.perms.Files {
+				share = s
+				shareFiles = true
+				dest = s.peer
+			}
+		}
 		for _, p := range n.peers {
 			if p.token == token {
 				dest = p
@@ -94,10 +110,17 @@ func (n *node) bridge(rw http.ResponseWriter, r *http.Request) {
 		}
 	}()
 	if viewer {
-		if err := n.outgoing(ctx, w, dest); err != nil {
+		if share != nil {
+			err = n.outgoingShare(ctx, w, share, shareFiles)
+		} else {
+			err = n.outgoing(ctx, w, dest)
+		}
+		if err != nil {
 			var dial *net.OpError
 			reason := message{Kind: "error", ErrorCode: proto.ErrLANNoAnswer, Error: "对方设备没有响应，请稍后重试"}
-			if errors.As(err, &dial) && dial.Op == "dial" {
+			if errors.Is(err, errBlindUnavailable) {
+				reason.ErrorCode, reason.Error = proto.ErrLANUnreachable, "找不到设备，请确认对方已开启跨网信令"
+			} else if errors.As(err, &dial) && dial.Op == "dial" {
 				reason.ErrorCode, reason.Error = proto.ErrLANUnreachable, "找不到设备，请确认两端在同一局域网或组网内"
 			}
 			_ = w.write(ctx, reason)
@@ -175,46 +198,84 @@ func (n *node) outgoing(ctx context.Context, w *worker, p identity) error {
 	}
 	n.mu.Lock()
 	address := n.address[p.ID]
+	fresh := time.Since(n.seenAt[p.ID]) < blindLanFresh
+	link := n.blind.links[p.ID]
+	var remote *wire
+	var scope context.Context
+	if link != nil {
+		remote, scope = link.presence, link.ctx
+	}
 	n.mu.Unlock()
-	return n.dial(address, true, func(c *wire) error {
-		if !n.track(c, p.ID) || c.pin != p.Pin {
+	if remote == nil || (address != "" && fresh) {
+		reached := false
+		err := n.dial(address, true, func(c *wire) error {
+			reached = true
+			return n.sessionOn(ctx, w, p, join, c, "")
+		})
+		if err == nil || reached || remote == nil || ctx.Err() != nil {
+			return err
+		}
+	}
+	ticket := newBlindKey()
+	if scope.Err() != nil || remote.write(hello{Kind: "connect", Ticket: ticket}) != nil {
+		return errBlindUnavailable
+	}
+	attempt, cancel := context.WithCancel(scope)
+	defer cancel()
+	stop := context.AfterFunc(ctx, cancel)
+	defer stop()
+	return n.blindStream(attempt, remote.site, blindsignal.Inbox("session", ticket), false, p.Pin, blindJoin, func(c *wire) error {
+		return n.sessionOn(ctx, w, p, join, c, ticket)
+	})
+}
+
+// sessionOn 在已认证的连接上请求会话。
+func (n *node) sessionOn(ctx context.Context, w *worker, p identity, join message, c *wire, ticket string) error {
+	if !n.trackSession(c, p) || c.pin != p.Pin {
+		return errDenied
+	}
+	cancel := context.AfterFunc(ctx, func() { c.Close() })
+	defer cancel()
+	if c.write(hello{Kind: "session", Device: n.self, Target: p.ID, Mode: join.Mode, Profile: join.Profile, Ticket: ticket}) != nil || w.write(ctx, message{Kind: "waiting"}) != nil {
+		return errDenied
+	}
+	c.SetReadDeadline(time.Now().Add(60 * time.Second))
+	var grant message
+	if c.read(&grant) != nil {
+		return errDenied
+	}
+	if grant.Kind == "handoff" && roleFor(join.Mode) == "host" {
+		if ctx.Err() != nil || c.write(message{Kind: "handoff-ready"}) != nil {
 			return errDenied
 		}
-		cancel := context.AfterFunc(ctx, func() { c.Close() })
-		defer cancel()
-		if c.write(hello{Kind: "session", Device: n.self, Target: p.ID, Mode: join.Mode, Profile: join.Profile}) != nil || w.write(ctx, message{Kind: "waiting"}) != nil {
-			return errDenied
-		}
-		c.SetReadDeadline(time.Now().Add(60 * time.Second))
-		var grant message
+		grant = message{}
 		if c.read(&grant) != nil {
 			return errDenied
 		}
-		if grant.Kind == "handoff" && roleFor(join.Mode) == "host" {
-			if ctx.Err() != nil || c.write(message{Kind: "handoff-ready"}) != nil {
-				return errDenied
-			}
-			grant = message{}
-			if c.read(&grant) != nil {
-				return errDenied
-			}
+	}
+	if grant.Kind == "busy" || grant.Kind == "denied" {
+		code, desc := proto.ErrIncomingSession, "其他设备正在控制这台电脑"
+		if grant.Kind == "denied" {
+			code, desc = proto.ErrDeclined, "对方未同意连接"
 		}
-		if grant.Kind == "busy" || grant.Kind == "denied" {
-			code, desc := proto.ErrIncomingSession, "其他设备正在控制这台电脑"
-			if grant.Kind == "denied" {
-				code, desc = proto.ErrDeclined, "对方未同意连接"
-			}
-			return w.write(ctx, message{Kind: "error", ErrorCode: code, Error: desc})
-		}
-		if grant.Kind != "accepted" || !validGrant(join.Mode, grant) {
-			return errDenied
-		}
-		return n.exchange(w, c, accept(grant, join.Profile), false, nil)
-	})
+		return w.write(ctx, message{Kind: "error", ErrorCode: code, Error: desc})
+	}
+	if grant.Kind != "accepted" || !validGrant(join.Mode, grant) || c.share != nil && !c.share.allows(grant) {
+		return errDenied
+	}
+	return n.exchange(w, c, accept(grant, join.Profile), false, nil)
 }
+
 func (n *node) incoming(c *wire, p identity, h hello) error {
+	return n.incomingOn(c, p, h, false)
+}
+
+func (n *node) incomingOn(c *wire, p identity, h hello, blind bool) error {
 	role := roleFor(h.Mode)
 	if role == "" {
+		return errDenied
+	}
+	if c.share != nil && role == "files" && !c.share.perms.Files {
 		return errDenied
 	}
 	if _, ok := proto.VideoProfile(h.Profile); !ok && role == "host" {
@@ -233,7 +294,11 @@ func (n *node) incoming(c *wire, p identity, h hello) error {
 			h.Mode = approved
 		}
 	}
-	n.emit(event{"kind": "prepare", "role": role, "id": p.ID})
+	prepare := event{"kind": "prepare", "role": role, "id": p.ID}
+	if c.share != nil {
+		prepare["temporary"] = true
+	}
+	n.emit(prepare)
 	hosts := n.workers[role]
 	if role == "terminal" {
 		hosts = n.term(p.ID)
@@ -247,25 +312,35 @@ func (n *node) incoming(c *wire, p identity, h hello) error {
 		return errDenied
 	}
 	defer close(w.done)
-	if !n.track(c, p.ID) {
+	if !n.trackSession(c, p) {
 		return errDenied
 	}
 	n.mu.Lock()
 	auto := n.automatic[p.ID]
 	n.mu.Unlock()
-	req := message{Kind: "request", LAN: true, Verified: auto || approved != "", Mode: h.Mode, Profile: h.Profile, Source: p.ID, Requester: &proto.DeviceLabel{Name: p.Name, Platform: p.Platform}}
+	req := message{Kind: "request", LAN: true, Blind: blind, Temporary: c.share != nil, Verified: c.share != nil || auto || approved != "", Mode: h.Mode, Profile: h.Profile, Source: p.ID, Requester: &proto.DeviceLabel{Name: p.Name, Platform: p.Platform}}
+	if c.share != nil {
+		if role == "host" {
+			req.Audio = c.share.perms.Audio
+			req.Clipboard = c.share.perms.Clipboard
+			req.Microphone = c.share.perms.Microphone
+			req.Gamepad = c.share.perms.Gamepad
+		} else if role == "files" {
+			req.Files = true
+		}
+	}
 	if w.write(n.ctx, req) != nil {
 		return errDenied
 	}
 	approval, ok := w.next(n.ctx, "approval", 46*time.Second)
-	if !n.track(c, p.ID) {
+	if !n.trackSession(c, p) {
 		return errDenied
 	}
 	if !ok || approval.Mode == "deny" {
 		_ = c.write(message{Kind: "denied"})
 		return errDenied
 	}
-	if !validGrant(h.Mode, approval) {
+	if !validGrant(h.Mode, approval) || c.share != nil && !c.share.allows(approval) {
 		return errDenied
 	}
 	grant := accept(approval, h.Profile)
@@ -336,9 +411,25 @@ func description(m message, kind string, ip net.IP, translated bool) (message, e
 }
 func (n *node) exchange(w *worker, c *wire, grant message, host bool, slot *desktopSession) error {
 	ctx := n.ctx
-	local := c.LocalAddr().(*net.TCPAddr).IP
-	remote := c.RemoteAddr().(*net.TCPAddr).IP
-	grant.LANIP = local.String()
+	var local, remote net.IP
+	if c.site != nil {
+		ctx = c.blindCtx
+		ice, err := c.blindICE()
+		if err != nil {
+			return errBlindUnavailable
+		}
+		grant = acceptBlind(grant, grant.Profile, ice)
+	} else {
+		local = c.LocalAddr().(*net.TCPAddr).IP
+		remote = c.RemoteAddr().(*net.TCPAddr).IP
+		grant.LANIP = local.String()
+	}
+	validate := func(m message, kind string, ip net.IP, translated bool) (message, error) {
+		if c.site != nil {
+			return blindDescription(m, kind)
+		}
+		return description(m, kind, ip, translated)
+	}
 	if e := w.write(ctx, grant); e != nil {
 		return e
 	}
@@ -348,7 +439,7 @@ func (n *node) exchange(w *worker, c *wire, grant message, host bool, slot *desk
 			if !ok {
 				return errDenied
 			}
-			msg, err := description(m, kind, local, false)
+			msg, err := validate(m, kind, local, false)
 			if err != nil {
 				return err
 			}
@@ -361,7 +452,7 @@ func (n *node) exchange(w *worker, c *wire, grant message, host bool, slot *desk
 			if err := c.read(&m); err != nil {
 				return err
 			}
-			msg, err := description(m, kind, remote, host)
+			msg, err := validate(m, kind, remote, host)
 			if err != nil {
 				return err
 			}

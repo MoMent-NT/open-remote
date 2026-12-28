@@ -22,10 +22,9 @@ import (
 const feedKey = "FtTtuAe3iF7a6MuVQ0gmmSSure4MQEf5+ib/I1haIEQ="
 
 var feedURLs = []string{
-	"https://cnb.cool/openremote-app/open-remote-release/-/git/raw/main/update-feed.signed.json",
-	"https://cdn.jsdelivr.net/gh/pepedd864/open-remote-releases@master/.github/update-feed.signed.json",
-	"https://fastly.jsdelivr.net/gh/pepedd864/open-remote-releases@master/.github/update-feed.signed.json",
-	"https://raw.githubusercontent.com/pepedd864/open-remote-releases/master/.github/update-feed.signed.json",
+	"https://cdn.jsdelivr.net/gh/MoMent-NT/open-remote@master/.github/update-feed.signed.json",
+	"https://fastly.jsdelivr.net/gh/MoMent-NT/open-remote@master/.github/update-feed.signed.json",
+	"https://raw.githubusercontent.com/MoMent-NT/open-remote/master/.github/update-feed.signed.json",
 }
 
 // SignedFeed is a verified copy of OpenRemote's signed release feed.

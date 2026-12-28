@@ -12,6 +12,11 @@ enum HostService {
   files,
   terminal;
 
+  static bool canAcceptShare(Map<String, Object?> event) =>
+      desktop.canAccept(event, local: true, requireApproval: true) &&
+      event['mode'] == 'control' && event['files'] != true &&
+      event['clipboard'] != true && event['audio'] != true;
+
   bool canAccept(
     Map<String, Object?> event, {
     required bool local,

@@ -334,7 +334,7 @@ void main() {
         expect(request.url.host, 'raw.githubusercontent.com');
         expect(
           request.url.path,
-          '/pepedd864/open-remote-releases/master/.github/update-feed.json',
+          '/MoMent-NT/open-remote/master/.github/update-feed.json',
         );
         final entries = [
           release('v0.1.2'),
@@ -435,7 +435,7 @@ void main() {
         updates.releasePageUri,
         Uri.https(
           'github.com',
-          '/pepedd864/open-remote-releases/releases/tag/v0.2.0',
+          '/MoMent-NT/open-remote/releases/tag/v0.2.0',
         ),
       );
 
@@ -449,7 +449,7 @@ void main() {
         openedUri,
         Uri.https(
           'github.com',
-          '/pepedd864/open-remote-releases/releases/tag/v0.2.0',
+          '/MoMent-NT/open-remote/releases/tag/v0.2.0',
         ),
       );
     },
@@ -1445,7 +1445,7 @@ void main() {
           openedUri,
           Uri.https(
             'github.com',
-            '/pepedd864/open-remote-releases/releases/tag/v0.2.1',
+            '/MoMent-NT/open-remote/releases/tag/v0.2.1',
           ),
         );
       },
@@ -1631,10 +1631,10 @@ void main() {
         );
         expect(pkexecCall.$2.first, '/usr/bin/apt-get');
         expect(pkexecCall.$2, containsAllInOrder(['install', '-y', '--no-install-recommends']));
-        expect(pkexecCall.$2.last, endsWith('/$asset'));
+        expect(pkexecCall.$2.last, endsWith('${Platform.pathSeparator}$asset'));
 
         expect(detachedCommands, hasLength(1));
-        expect(detachedCommands.single.$1, endsWith('/update-worker'));
+        expect(detachedCommands.single.$1, endsWith('${Platform.pathSeparator}update-worker'));
         expect(detachedCommands.single.$2.take(3).toList(), [
           'app-update',
           'relaunch',
@@ -1721,7 +1721,7 @@ void main() {
         expect(updates.transferError, 'update_linux_auth_canceled');
         expect(detachedCommands, hasLength(1));
         expect(detachedCommands.single.$1, '/usr/bin/xdg-open');
-        expect(detachedCommands.single.$2, [installer.cacheDir.path]);
+        expect(detachedCommands.single.$2.map(_nativePath).toList(), [_nativePath(installer.cacheDir.path)]);
       },
     );
 
@@ -1799,7 +1799,7 @@ void main() {
         expect(updates.transferError, 'update_linux_auth_canceled');
         expect(detachedCommands, hasLength(1));
         expect(detachedCommands.single.$1, '/usr/bin/xdg-open');
-        expect(detachedCommands.single.$2, [installer.cacheDir.path]);
+        expect(detachedCommands.single.$2.map(_nativePath).toList(), [_nativePath(installer.cacheDir.path)]);
       },
     );
 
@@ -1877,7 +1877,7 @@ void main() {
         expect(updates.isLinuxPkexecMissing, isTrue);
         expect(detachedCommands, hasLength(1));
         expect(detachedCommands.single.$1, '/usr/bin/xdg-open');
-        expect(detachedCommands.single.$2, [installer.cacheDir.path]);
+        expect(detachedCommands.single.$2.map(_nativePath).toList(), [_nativePath(installer.cacheDir.path)]);
       },
     );
 
@@ -1940,7 +1940,7 @@ void main() {
         expect(updates.transfer, UpdateTransfer.confirmation);
         expect(updates.transferError, 'update_linux_pkexec_missing_manual');
         expect(updates.isLinuxPkexecMissing, isTrue);
-        expect(updates.downloadedArchivePath, endsWith('/$asset'));
+        expect(updates.downloadedArchivePath, endsWith('${Platform.pathSeparator}$asset'));
       },
     );
 
@@ -2061,7 +2061,107 @@ void main() {
       },
     );
   });
+
+  test('supports MF-prefixed prerelease version MF0.1.0-B', () async {
+    var feedBody = jsonEncode([release('MF0.1.0-B')]);
+    final updates = updater(
+      MockClient((request) async {
+        expect(
+          request.url.path,
+          '/MoMent-NT/open-remote/master/.github/update-feed.json',
+        );
+        return http.Response.bytes(utf8.encode(feedBody), 200);
+      }),
+      installedVersion: 'MF0.1.0-B',
+    );
+    addTearDown(updates.dispose);
+
+    await updates.check();
+    expect(updates.status, UpdateStatus.current);
+    expect(updates.installedRelease?.tag, 'MF0.1.0-B');
+
+    feedBody = jsonEncode([release('MF0.1.1-B')]);
+    await updates.check();
+    expect(updates.status, UpdateStatus.available);
+    expect(updates.release?.tag, 'MF0.1.1-B');
+    expect(
+      updates.releasePageUri.toString(),
+      'https://github.com/MoMent-NT/open-remote/releases/tag/MF0.1.1-B',
+    );
+  });
+
+  test(
+    'falls back to GitHub releases.atom on 404 and filters MF channel',
+    () async {
+      const atomXml = '''<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <entry>
+    <link rel="alternate" type="text/html" href="https://github.com/MoMent-NT/open-remote/releases/tag/v0.5.0"/>
+    <content type="html">&lt;p&gt;Upstream v0.5.0&lt;/p&gt;</content>
+  </entry>
+</feed>''';
+      final updates = updater(
+        MockClient((request) async {
+          if (request.url.path.endsWith('update-feed.json')) {
+            return http.Response('Not Found', 404);
+          }
+          if (request.url.path == '/MoMent-NT/open-remote/releases.atom') {
+            return http.Response(atomXml, 200);
+          }
+          return http.Response('Unexpected ${request.url}', 500);
+        }),
+        installedVersion: 'MF0.1.0-B',
+      );
+      addTearDown(updates.dispose);
+
+      await updates.check();
+      expect(updates.status, UpdateStatus.current);
+      expect(updates.release, isNull);
+    },
+  );
+
+  test(
+    'reports externalAvailable for newer MF release found in releases.atom',
+    () async {
+      const atomXml = '''<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <entry>
+    <link rel="alternate" type="text/html" href="https://github.com/MoMent-NT/open-remote/releases/tag/v0.5.0"/>
+    <content type="html">&lt;p&gt;Upstream v0.5.0&lt;/p&gt;</content>
+  </entry>
+  <entry>
+    <link rel="alternate" type="text/html" href="https://github.com/MoMent-NT/open-remote/releases/tag/MF0.2.0-B"/>
+    <content type="html">&lt;p&gt;Line 1 &amp;amp; details&lt;/p&gt;&lt;p&gt;Line 2&lt;/p&gt;</content>
+  </entry>
+</feed>''';
+      final updates = updater(
+        MockClient((request) async {
+          if (request.url.path.endsWith('update-feed.json')) {
+            return http.Response('Not Found', 404);
+          }
+          if (request.url.path == '/MoMent-NT/open-remote/releases.atom') {
+            return http.Response(atomXml, 200);
+          }
+          return http.Response('Unexpected ${request.url}', 500);
+        }),
+        installedVersion: 'MF0.1.0-B',
+      );
+      addTearDown(updates.dispose);
+
+      await updates.check();
+      expect(updates.status, UpdateStatus.externalAvailable);
+      expect(updates.release?.tag, 'MF0.2.0-B');
+      expect(updates.release?.externalOnly, isTrue);
+      expect(updates.release?.notes, 'Line 1 & details\nLine 2');
+      expect(
+        updates.releasePageUri.toString(),
+        'https://github.com/MoMent-NT/open-remote/releases/tag/MF0.2.0-B',
+      );
+    },
+  );
 }
+
+String _nativePath(String path) => path.replaceAll('/', Platform.pathSeparator);
 
 class _LinuxTestInstaller extends ReleaseInstaller {
   _LinuxTestInstaller(

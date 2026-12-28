@@ -20,6 +20,7 @@ import 'package:openremote_app/ctl/ctl_service.dart';
 import 'package:openremote_app/file_transfer/file_transfer_service.dart';
 import 'package:openremote_app/file_transfer/mobile_files_page.dart';
 import 'package:openremote_app/lan_directory.dart';
+import 'package:openremote_app/lan_ui.dart' show BlindTabPage;
 import 'package:openremote_app/session_window.dart' show remoteTargetFor;
 import 'package:openremote_app/main.dart';
 import 'package:openremote_app/mock.dart';
@@ -130,6 +131,13 @@ Future<void> _checkStatusPaint(WidgetTester tester) async {
   }
 }
 
+/// 推进局域网面板的进出场动画。
+Future<void> _pumpLanSheet(WidgetTester tester, {int frames = 8}) async {
+  for (var i = 0; i < frames; i++) {
+    await tester.pump(const Duration(milliseconds: 100));
+  }
+}
+
 void main() {
   testWidgets('upgrading a signed-in build without an explicit address keeps the account', (tester) async {
     const server = 'https://saved.example.test';
@@ -218,6 +226,7 @@ void main() {
     expect(find.text('远程协助'), findsNothing);
     expect(find.text('登录'), findsOneWidget);
     expect(find.text('局域网配对'), findsOneWidget);
+    expect(find.text('跨网连接'), findsOneWidget);
     state.lan.origin = 'http://127.0.0.1:4567';
     state.lan.changed();
     await tester.pumpAndSettle();
@@ -226,6 +235,246 @@ void main() {
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull, reason: '$size');
     }
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('手机跨网连接按钮与标签页拆分为无账号跨网连接和远程协助', (tester) async {
+    await _boot(tester, client: _DeviceClient());
+    final state = AppScope.of(tester.element(find.byType(ORTabBar)));
+    final lan = state.lan;
+    lan.origin = 'http://127.0.0.1:4567';
+    lan.changed();
+
+    // 默认界面（无设备）局域网配对右侧有「跨网连接」按钮。
+    final lanBtn = find.widgetWithText(ORButton, '局域网配对');
+    final crossNetBtn = find.widgetWithText(ORButton, '跨网连接');
+    expect(lanBtn, findsOneWidget);
+    expect(crossNetBtn, findsOneWidget);
+    expect(tester.getCenter(crossNetBtn).dx, greaterThan(tester.getCenter(lanBtn).dx));
+
+    // 从默认界面按钮直接切换到下方「跨网」标签页。
+    await tester.tap(crossNetBtn);
+    await tester.pumpAndSettle();
+    expect(find.byType(BlindTabPage), findsOneWidget);
+    expect(find.byType(ORTabBar), findsOneWidget);
+    expect(find.byTooltip('返回'), findsNothing);
+    expect(find.byType(ORSwitch), findsNothing);
+    expect(find.text('无账号跨网连接'), findsOneWidget);
+    expect(find.text('远程协助'), findsOneWidget);
+
+    // 「无账号跨网连接」包含创建跨网绑定码和设备绑定。
+    expect(find.text('创建跨网绑定码'), findsOneWidget);
+    expect(find.text('设备绑定'), findsWidgets);
+    final bindField = find.byType(TextField).first;
+    await tester.enterText(bindField, '001234567');
+    await tester.tap(find.widgetWithText(ORButton, '绑定设备'));
+    await _pumpLanSheet(tester);
+    expect(find.textContaining('仅支持跨网绑定码'), findsOneWidget);
+    expect(lan.blindPairing, isFalse);
+
+    await tester.enterText(bindField, '01234567');
+    await tester.tap(find.widgetWithText(ORButton, '绑定设备'));
+    await _pumpLanSheet(tester);
+    expect(lan.blindEnabled, isTrue);
+    expect(lan.blindPairing, isTrue);
+    expect(lan.confirmingShare, isFalse);
+    lan.receive({'kind': 'failed'});
+    await _pumpLanSheet(tester);
+
+    // 切换到「远程协助」。
+    await tester.tap(find.descendant(of: find.byType(ORSegmented<bool>), matching: find.text('远程协助')));
+    await _pumpLanSheet(tester);
+    expect(find.text('当前设备的临时共享码'), findsOneWidget);
+    expect(find.text('连接对方的临时共享码'), findsOneWidget);
+    final partnerField = find.byType(TextField).first;
+    await tester.enterText(partnerField, '01234567');
+    await tester.tap(find.widgetWithText(ORButton, '连接'));
+    await _pumpLanSheet(tester);
+    expect(find.textContaining('请输入有效的 9 位临时共享码'), findsOneWidget);
+    expect(lan.blindPairing, isFalse);
+
+    await tester.enterText(partnerField, '009876543');
+    await tester.tap(find.widgetWithText(ORButton, '连接'));
+    await _pumpLanSheet(tester);
+    expect(lan.blindPairing, isTrue);
+    expect(lan.confirmingShare, isTrue);
+    lan.receive({'kind': 'failed'});
+    await _pumpLanSheet(tester);
+
+    // 切回「我的设备」后，再从底部「跨网」标签进入确认一致。
+    await tester.tap(find.descendant(of: find.byType(ORTabBar), matching: find.text('我的设备')));
+    await tester.pumpAndSettle();
+    expect(find.byType(BlindTabPage), findsNothing);
+
+    await tester.tap(find.descendant(of: find.byType(ORTabBar), matching: find.text('跨网')));
+    await tester.pumpAndSettle();
+    expect(find.byType(BlindTabPage), findsOneWidget);
+    expect(find.text('跨网连接'), findsOneWidget);
+    expect(find.text('无账号跨网连接'), findsOneWidget);
+    expect(find.text('远程协助'), findsOneWidget);
+    await tester.tap(find.descendant(of: find.byType(ORTabBar), matching: find.text('我的设备')));
+    await tester.pumpAndSettle();
+    expect(find.byType(BlindTabPage), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('桌面侧栏跨网连接包含无账号跨网连接与远程协助，卡片和权限管理符合要求', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    AppState.demoMode = false;
+    addTearDown(() => AppState.demoMode = false);
+    tester.view.physicalSize = const Size(1280, 820);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    await tester.pumpWidget(OpenRemoteApp(client: _DeviceClient()));
+    await tester.pumpAndSettle();
+    final state = AppScope.of(tester.element(find.byType(ORSidebar)));
+    final lan = state.lan;
+    lan.origin = 'http://127.0.0.1:4567';
+    await lan.setBlindEnabled(true);
+    lan.visible = true;
+    await _pumpLanSheet(tester);
+
+    // 左侧栏大类为「跨网连接」，下仅两个小类，且无开关。
+    final sidebar = find.byType(ORSidebar);
+    expect(find.descendant(of: sidebar, matching: find.text('跨网连接')), findsOneWidget);
+    expect(find.descendant(of: sidebar, matching: find.text('无账号跨网连接')), findsOneWidget);
+    expect(find.descendant(of: sidebar, matching: find.text('远程协助')), findsOneWidget);
+    expect(find.descendant(of: sidebar, matching: find.text('创建跨网绑定码')), findsNothing);
+    expect(find.descendant(of: sidebar, matching: find.text('一次性临时共享')), findsNothing);
+    expect(find.descendant(of: sidebar, matching: find.text('使用跨网邀请')), findsNothing);
+    expect(find.descendant(of: sidebar, matching: find.byType(ORSwitch)), findsNothing);
+
+    // 「无账号跨网连接」页无开关，包含创建跨网绑定码与内嵌设备绑定卡片。
+    await tester.tap(find.descendant(of: sidebar, matching: find.text('无账号跨网连接')));
+    await _pumpLanSheet(tester);
+    expect(find.byType(ORSwitch), findsNothing);
+    expect(find.text('创建跨网绑定码'), findsWidgets);
+    expect(find.text('设备绑定'), findsWidgets);
+
+    // 设备绑定卡片拒绝 9 位临时共享码。
+    final bindField = find.byType(TextField).first;
+    await tester.enterText(bindField, '001234567');
+    await tester.tap(find.widgetWithText(ORButton, '绑定设备'));
+    await _pumpLanSheet(tester);
+    expect(find.textContaining('仅支持跨网绑定码'), findsOneWidget);
+    expect(lan.blindPairing, isFalse);
+
+    // 设备绑定卡片接受 8 位绑定码，且不是悬浮窗。
+    await tester.enterText(bindField, '01234567');
+    await tester.tap(find.widgetWithText(ORButton, '绑定设备'));
+    await _pumpLanSheet(tester);
+    expect(lan.blindPairing, isTrue);
+    expect(lan.confirmingShare, isFalse);
+    lan.receive({'kind': 'failed'});
+    await _pumpLanSheet(tester);
+
+    // 「创建跨网绑定码」按钮仍弹出原有二维码弹窗。
+    await tester.tap(find.widgetWithText(ORButton, '创建跨网绑定码'));
+    await _pumpLanSheet(tester);
+    lan.receive({
+      'kind': 'blind-invite',
+      'origin': lan.blindOrigin,
+      'temporary': false,
+      'code': '01234567',
+      'ticket': 'a' * 64,
+      'pin': 'b' * 64,
+    });
+    await _pumpLanSheet(tester);
+    expect(find.byType(ORQrPlaceholder), findsOneWidget);
+    expect(find.text('01234567'), findsOneWidget);
+    await tester.tap(find.byTooltip('关闭'));
+    await _pumpLanSheet(tester);
+
+    // 切换到「远程协助」页：上卡片临时共享码默认隐藏，下卡片输入别人临时共享码。
+    await tester.tap(find.descendant(of: sidebar, matching: find.text('远程协助')));
+    await _pumpLanSheet(tester);
+    expect(find.text('当前设备的临时共享码'), findsOneWidget);
+    expect(find.text('连接对方的临时共享码'), findsOneWidget);
+    lan.receive({
+      'kind': 'blind-invite',
+      'origin': lan.blindOrigin,
+      'temporary': true,
+      'code': '001234567',
+    });
+    await _pumpLanSheet(tester);
+    expect(find.text('••• ••• •••'), findsOneWidget);
+    expect(find.text('001 234 567'), findsNothing);
+
+    // 点击眼睛图标显示 9 位临时共享码。
+    await tester.tap(find.byTooltip('显示验证码'));
+    await _pumpLanSheet(tester);
+    expect(find.text('001 234 567'), findsOneWidget);
+
+    // 点击小齿轮管理权限，默认勾选剪切板和音频，可勾选/取消勾选。
+    await tester.tap(find.byKey(const ValueKey('blind-assist-permissions-btn')));
+    await _pumpLanSheet(tester);
+    expect(find.text('管理权限'), findsOneWidget);
+    expect(lan.sharePermissions.clipboard, isTrue);
+    expect(lan.sharePermissions.audio, isTrue);
+    expect(lan.sharePermissions.files, isFalse);
+    expect(lan.sharePermissions.microphone, isFalse);
+    expect(lan.sharePermissions.gamepad, isFalse);
+    await tester.tap(find.text('文件传输'));
+    await _pumpLanSheet(tester);
+    expect(lan.sharePermissions.files, isTrue);
+    await tester.tap(find.text('剪切板'));
+    await _pumpLanSheet(tester);
+    expect(lan.sharePermissions.clipboard, isFalse);
+    // 关闭权限浮层。
+    await tester.tapAt(const Offset(10, 10));
+    await _pumpLanSheet(tester);
+
+    // 下卡片拒绝 8 位绑定码，接受 9 位临时共享码并先取消本机空闲等待。
+    final partnerField = find.byType(TextField).last;
+    await tester.enterText(partnerField, '01234567');
+    await tester.tap(find.widgetWithText(ORButton, '连接'));
+    await _pumpLanSheet(tester);
+    expect(find.textContaining('请输入有效的 9 位临时共享码'), findsOneWidget);
+    expect(lan.blindPairing, isFalse);
+
+    await tester.enterText(partnerField, '009876543');
+    await tester.tap(find.widgetWithText(ORButton, '连接'));
+    await _pumpLanSheet(tester);
+    expect(lan.blindPairing, isTrue);
+    expect(lan.confirmingShare, isTrue);
+
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+  testWidgets('临时核对只显示一次远控权限，控制端使用独立的内存会话', (tester) async {
+    await _boot(tester, client: _DeviceClient());
+    final state = AppScope.of(tester.element(find.byType(ORTabBar)));
+    final lan = state.lan;
+    lan.origin = 'http://127.0.0.1:4567';
+    await lan.setBlindEnabled(true);
+    final peer = LanPeer('b' * 32, 'Office', 'windows', 'd' * 64);
+    expect(lan.pairBlind('001234567'), isTrue);
+    final decision = lan.confirm!(peer, '123456', false);
+    await _pumpLanSheet(tester);
+    expect(find.text('123 456'), findsOneWidget);
+    expect(find.textContaining('禁止文件传输'), findsOneWidget);
+    expect(find.textContaining('无人值守'), findsOneWidget);
+    expect(find.text('一致，配对'), findsNothing);
+    await tester.tap(find.text('一致，允许一次远控'));
+    await _pumpLanSheet(tester);
+    expect(await decision, isTrue);
+    lan.shared!(peer, 'lan:once');
+    await _pumpLanSheet(tester);
+    final page = tester.widget<PhoneSessionPage>(find.byType(PhoneSessionPage));
+    expect(page.remote!.mode, 'control');
+    expect(page.remote!.token, 'lan:once');
+    expect(page.remote!.temporary, isTrue);
+    expect(page.remote!.target, peer.id);
+    expect(page.remote!.server, lan.origin);
+    expect(page.onFiles, isNull);
+    expect(SessionPreferenceHost.fromTarget(page.remote), isNull);
+    expect(state.devices, isEmpty);
+    lan.sharedViewerEnded!(peer.id, 'lan:once');
+    await _pumpLanSheet(tester);
+    expect(find.byType(PhoneSessionPage), findsNothing);
     await tester.pump(const Duration(seconds: 3));
     await tester.pumpWidget(const SizedBox.shrink());
   });
@@ -277,7 +526,7 @@ void main() {
     expect(find.text('附近的设备'), findsNothing);
     await tester.tap(find.text('局域网配对'));
     lan.changed();
-    await tester.pumpAndSettle();
+    await _pumpLanSheet(tester);
     expect(find.text('附近的设备'), findsOneWidget);
     expect(find.text('配对'), findsOneWidget);
     expect(state.devices, isEmpty);
@@ -368,7 +617,7 @@ void main() {
     expect(find.text('局域网配对'), findsOneWidget);
     expect(find.text('输入被控端地址'), findsNothing);
     await tester.tap(find.text('局域网配对'));
-    await tester.pumpAndSettle();
+    await _pumpLanSheet(tester);
     expect(find.text('附近的设备'), findsOneWidget);
     expect(find.text('输入被控端地址'), findsOneWidget);
     await tester.tap(find.text('关闭'));
@@ -871,7 +1120,7 @@ void main() {
     expect(find.text('局域网配对'), findsOneWidget);
     expect(find.text('输入被控端地址'), findsNothing);
     await tester.tap(find.text('局域网配对'));
-    await tester.pumpAndSettle();
+    await _pumpLanSheet(tester);
     expect(find.text('输入被控端地址'), findsOneWidget);
     await tester.tap(find.text('关闭'));
     await tester.pumpAndSettle();

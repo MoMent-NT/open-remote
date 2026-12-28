@@ -90,7 +90,7 @@ Map<String, Object> safeUpdateFields(Map<dynamic, dynamic> kv) => {
   if (_reasons.contains(kv['reason'])) 'reason': kv['reason'] as String,
   if (_results.contains(kv['result'])) 'result': kv['result'] as String,
   for (final (k, pattern) in [
-    ('version', r'^\d{1,4}(\.\d{1,4}){2}$'),
+    ('version', r'^\d{1,4}(\.\d{1,4}){2}(?:-[0-9A-Za-z.-]{1,24})?$'),
     ('code', r'^update_[a-z_]{1,48}$'),
   ])
     if (kv[k] is String && RegExp(pattern).hasMatch(kv[k] as String))

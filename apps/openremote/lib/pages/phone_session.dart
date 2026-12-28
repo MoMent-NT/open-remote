@@ -467,6 +467,8 @@ class _PhoneSessionPageState extends State<PhoneSessionPage>
   Rect? _pictureRect;
   bool? _controlGranted;
   SessionClipboard? _clipboard;
+  late bool _audioAllowed = _remote?.temporary != true;
+  late bool _clipboardAllowed = _remote?.temporary != true;
   bool _hostVirtualDisplay = false;
   bool _hostNativeTouch = false;
   Set<String>? _hostSupports;
@@ -511,7 +513,7 @@ class _PhoneSessionPageState extends State<PhoneSessionPage>
   bool _appBackgrounded = false;
   bool _lastMediaPaused = false;
   bool get _mediaPaused => !_inPip && (_appBackgrounded || _modalOpen);
-  bool get _viewerMuted => !_m.sound || _mediaPaused;
+  bool get _viewerMuted => !_audioAllowed || !_m.sound || _mediaPaused;
   bool _lastForcesLocalCursor = false;
   bool _lastFullKeyboardActive = false;
   bool _lastIosHardwareKeyCapture = false;

@@ -51,8 +51,8 @@ class _AppShellState extends State<AppShell> {
   // Nearby devices are candidates, not yet part of the saved device list.
   bool _showLanding(AppState g) =>
       !g.loggedIn && (!g.supportsLan || g.lan.paired.isEmpty);
-  int _tab = 0;
-  final _tabScroll = List.generate(3, (_) => ScrollController());
+  String _tabKey = 'devices';
+  final _tabScroll = List.generate(4, (_) => ScrollController());
   StreamSubscription<void>? _sessionWatch;
 
   @override
@@ -70,7 +70,7 @@ class _AppShellState extends State<AppShell> {
     // Deep links for review (demo mode only): ?page=session&tab=3&dialog=login...
     final q = AppState.demoMode ? Uri.base.queryParameters : const <String, String>{};
     _selected = q['page'] ?? _selected;
-    _tab = int.tryParse(q['tab'] ?? '') ?? _tab;
+    _tabKey = switch (int.tryParse(q['tab'] ?? '')) { 0 => 'devices', 1 => 'blind', 2 => 'assist', 3 => 'me', _ => _tabKey };
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       _initNative();
@@ -209,18 +209,33 @@ class _AppShellState extends State<AppShell> {
     _syncBrightness(context);
     final profile = _profile;
     final local = g.supportsLan && !g.loggedIn;
+    final crossNet = g.supportsLan;
     if (local) {
-      if (_showLanding(g) || _selected == 'assist' || _selected == 'favorites') {
+      if ((_showLanding(g) && !_selected.startsWith('blind')) ||
+          _selected == 'assist' ||
+          _selected == 'favorites') {
         _selected = 'all';
       }
-      if (_tab == 1) _tab = 0;
     }
-    final visibleTab = local && _tab == 2 ? 1 : _tab;
-    final tabs = [
+    // 标签与页面出自同一份清单，顺序固定为：我的设备、跨网、远程协助、我的。
+    final tabKeys = <String>[
+      'devices',
+      if (crossNet) 'blind',
+      if (!local) 'assist',
+      'me',
+    ];
+    if (!tabKeys.contains(_tabKey)) _tabKey = 'devices';
+    final tab = tabKeys.indexOf(_tabKey);
+    final tabs = <ORTabItem>[
       ORTabItem(
         icon: ORTabIcons.devices,
         selectedIcon: ORTabIcons.devicesSelected,
         label: s.myDevices,
+      ),
+      if (crossNet) ORTabItem(
+        icon: ORTabIcons.crossNet,
+        selectedIcon: ORTabIcons.crossNetSelected,
+        label: s.blindRoute,
       ),
       if (!local) ORTabItem(
         icon: ORTabIcons.assist,
@@ -234,8 +249,8 @@ class _AppShellState extends State<AppShell> {
       ),
     ];
     void onTab(int i) {
-      if (local && i == 1) i = 2;
-      if (i == _tab) {
+      final key = tabKeys[i];
+      if (key == _tabKey) {
         final home = ModalRoute.of(context);
         if (home != null && !home.isCurrent) {
           Navigator.of(context).popUntil((route) => route == home);
@@ -248,7 +263,7 @@ class _AppShellState extends State<AppShell> {
         }
         return;
       }
-      setState(() => _tab = i);
+      setState(() => _tabKey = key);
     }
 
     return ORPlatformScope(
@@ -258,7 +273,7 @@ class _AppShellState extends State<AppShell> {
           final phone = context.or.metrics.isMobileLayout;
           final content = ORAdaptiveScaffold(
             // Keep the list full-height while the sign-in keyboard closes.
-            resizeToAvoidBottomInset: _tab != 0,
+            resizeToAvoidBottomInset: tab != 0,
             windowTitle: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
@@ -273,7 +288,7 @@ class _AppShellState extends State<AppShell> {
               ],
             ),
             windowActions: const [ToolbarActions(inTitleBar: true)],
-            tabIndex: visibleTab,
+            tabIndex: tab,
             onTabChanged: onTab,
             tabs: tabs,
             // iOS 26: the system Liquid Glass tab bar; elsewhere our own.
@@ -281,7 +296,7 @@ class _AppShellState extends State<AppShell> {
                 ? ORNativeTabBar(
                     tint: context.or.colors.accent,
                     dark: Theme.of(context).brightness == Brightness.dark,
-                    index: visibleTab,
+                    index: tab,
                     onChanged: onTab,
                     items: [
                       for (final tab in tabs)
@@ -293,7 +308,7 @@ class _AppShellState extends State<AppShell> {
                     ],
                     fallback: (_) => ORTabBar(
                       items: tabs,
-                      index: visibleTab,
+                      index: tab,
                       onChanged: onTab,
                     ),
                   )
@@ -307,7 +322,7 @@ class _AppShellState extends State<AppShell> {
                     onCollapse: () => g.controlledExpanded = false,
                   )
                 : null,
-            body: phone ? _phoneBody(context, g) : _desktopBody(g),
+            body: phone ? _phoneBody(context, g, tabKeys, tab) : _desktopBody(g),
           );
           if (phone) return content;
           return Scaffold(
@@ -361,6 +376,8 @@ class _AppShellState extends State<AppShell> {
                 ),
                 trailing: g.controlling(d) || d.beingControlled
                     ? const DeviceConnectionBadge(count: 1)
+                    : g.useBlind(d.id)
+                    ? LanBadge(s.blindRoute)
                     : null,
               ),
             ORSidebarItem(
@@ -377,6 +394,23 @@ class _AppShellState extends State<AppShell> {
                     ? null
                     : Text('${g.nearby.length}', style: context.or.text.caption),
               ),
+          ],
+        ),
+        if (g.supportsLan) ORSidebarSection(
+          id: 'cross-net',
+          title: s.crossNetTitle,
+          icon: Icons.public,
+          items: [
+            ORSidebarItem(
+              id: 'blind',
+              label: s.blindTitle,
+              icon: _selected == 'blind' ? Icons.public : Icons.public_outlined,
+            ),
+            ORSidebarItem(
+              id: 'blind-assist',
+              label: s.assist,
+              icon: _selected == 'blind-assist' ? ORIcons.assistSelected : ORIcons.assist,
+            ),
           ],
         ),
         if (g.loggedIn || !g.supportsLan) ORSidebarSection(
@@ -411,6 +445,7 @@ class _AppShellState extends State<AppShell> {
     final device = g.remoteControlDevices
         .where((d) => d.id == _selected)
         .firstOrNull;
+    final blind = _selected.startsWith('blind');
     final page = switch (_selected) {
       'assist' when !g.loggedIn => _assistSignIn(S.of(context)),
       'assist' => const AssistPage(),
@@ -419,6 +454,8 @@ class _AppShellState extends State<AppShell> {
       _ when device != null && g.showDevices => DeviceDetailPage(
         device: device,
       ),
+      'blind-assist' when g.supportsLan => const BlindAssistPage(),
+      _ when blind && g.supportsLan => const BlindPage(),
       _ when _showLanding(g) => const LandingPage(),
       'lan-pairing' when g.supportsLan => const LanPairingPage(),
       _ => AllDevicesPage(onOpen: (d) => setState(() => _selected = d.id)),
@@ -455,46 +492,48 @@ class _AppShellState extends State<AppShell> {
     (ctx) => DeviceDetailPage(device: device, onBack: () => Navigator.pop(ctx)),
   );
 
-  Widget _phoneBody(BuildContext context, AppState g) {
-    Widget tab(int index, Widget page) => TickerMode(
-      enabled: index == _tab,
-      child: PrimaryScrollController(controller: _tabScroll[index], child: page),
-    );
+  Widget _phoneBody(
+    BuildContext context,
+    AppState g,
+    List<String> tabKeys,
+    int tab,
+  ) {
+    Widget page(String key) => switch (key) {
+      'devices' => !_showLanding(g)
+          ? DeviceListPage(
+              onOpenControlled: () => _pushDevicePage(
+                (ctx) => ControlledPage(onBack: () => Navigator.pop(ctx)),
+              ),
+              onOpen: _openDevice,
+              onOpenAll: () => _pushDevicePage(
+                (ctx) => AllDevicesPage(
+                  onBack: () => Navigator.pop(ctx),
+                  onOpen: _openDevice,
+                ),
+              ),
+              onOpenCrossNet: () => setState(() => _tabKey = 'blind'),
+            )
+          : LandingPage(
+              onOpenCrossNet: () => setState(() => _tabKey = 'blind'),
+            ),
+      'blind' => const BlindTabPage(),
+      'assist' => g.loggedIn ? const AssistPage() : _assistSignIn(S.of(context)),
+      _ => MePage(
+        openSettings: () => openMobileSettings(context, g.appearance),
+      ),
+    };
 
     return IndexedStack(
-      index: _tab,
+      index: tab,
       children: [
-        tab(
-          0,
-          !_showLanding(g)
-              ? DeviceListPage(
-                  onOpenControlled: () => _pushDevicePage(
-                    (ctx) => ControlledPage(onBack: () => Navigator.pop(ctx)),
-                  ),
-                  onOpen: _openDevice,
-                  onOpenAll: () => _pushDevicePage(
-                    (ctx) => AllDevicesPage(
-                      onBack: () => Navigator.pop(ctx),
-                      onOpen: _openDevice,
-                    ),
-                  ),
-                )
-              : const LandingPage(),
-        ),
-        tab(
-          1,
-          g.loggedIn
-              ? const AssistPage()
-              : g.supportsLan
-              ? const SizedBox.shrink()
-              : _assistSignIn(S.of(context)),
-        ),
-        tab(
-          2,
-          MePage(
-            openSettings: () => openMobileSettings(context, g.appearance),
+        for (var i = 0; i < tabKeys.length; i++)
+          TickerMode(
+            enabled: i == tab,
+            child: PrimaryScrollController(
+              controller: _tabScroll[i],
+              child: page(tabKeys[i]),
+            ),
           ),
-        ),
       ],
     );
   }

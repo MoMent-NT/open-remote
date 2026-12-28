@@ -16,9 +16,16 @@ import '../strings.dart';
 /// Defaults to the device home; [pageTitle], [title] and [message] reuse it
 /// for other pages that need an account (remote assist).
 class LandingPage extends StatelessWidget {
-  const LandingPage({super.key, this.pageTitle, this.title, this.message});
+  const LandingPage({
+    super.key,
+    this.pageTitle,
+    this.title,
+    this.message,
+    this.onOpenCrossNet,
+  });
 
   final String? pageTitle, title, message;
+  final VoidCallback? onOpenCrossNet;
 
   @override
   Widget build(BuildContext context) {
@@ -72,6 +79,14 @@ class LandingPage extends StatelessWidget {
                             ? ORButtonSize.medium
                             : ORButtonSize.large,
                         onPressed: () => showLanPairing(context),
+                      ),
+                    if (canPair && m.isMobileLayout)
+                      ORButton(
+                        label: s.crossNetTitle,
+                        icon: Icons.public,
+                        variant: ORButtonVariant.secondary,
+                        size: ORButtonSize.medium,
+                        onPressed: onOpenCrossNet ?? () => openBlindCrossNet(context),
                       ),
                   ],
                 ),

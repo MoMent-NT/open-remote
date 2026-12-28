@@ -14,6 +14,7 @@ import 'package:openremote_client/openremote_client.dart';
 import 'package:openremote_native/openremote_native.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'blind_pairing.dart';
 import 'file_transfer/files_process.dart';
 import 'host_name.dart';
 import 'lan_identity.dart';
@@ -32,10 +33,20 @@ class LanPeer {
   List<String> known = const [];
   void remember(String value) => known = {value, ...known}.take(4).toList();
   bool trusted = false;
-  // Only authenticated probes supply occupancy. Never persist a busy flag.
+  // 分开记录局域网探测和跨网信令报告的占用状态。
   String usage = '';
-  bool get localSession => online && usage == 'lan';
-  bool get accountSession => online && usage == 'account';
+  String? _blindUsage;
+  String? _blindRoom;
+  static final _roomPattern = RegExp(r'^[0-9a-f]{64}$');
+  void _setBlindRoom(Object? value) {
+    if (value is String && _roomPattern.hasMatch(value)) _blindRoom = value;
+  }
+  bool get blindOnline => _blindUsage != null;
+  bool get viaBlind => !lanOnline && desktop && token != null && blindOnline;
+  bool get online => lanOnline || viaBlind;
+  String? get _activeUsage => lanOnline ? usage : viaBlind ? _blindUsage : null;
+  bool get localSession => _activeUsage == 'lan';
+  bool get accountSession => _activeUsage == 'account';
   DateTime? lastSeen, profileTime;
   DeviceDetails? details;
   DeviceSoftware? software;
@@ -44,7 +55,7 @@ class LanPeer {
   bool tools = false, loading = false;
   List<QuickLaunchApp> apps = const [];
   bool get desktop => ORRemote.supportsHostPlatform(platform);
-  bool get online =>
+  bool get lanOnline =>
       desktop &&
       trusted &&
       token != null &&
@@ -58,6 +69,7 @@ class LanPeer {
   };
   LanJson get saved => {
     ...identity,
+    'blindRoom': ?_blindRoom,
     'alias': ?alias,
     'address': ?address,
     if (known.isNotEmpty) 'addresses': known,
@@ -79,6 +91,7 @@ class LanPeer {
       p = parse(data);
       if (p == null) return null;
       p.alias = data['alias'] as String?;
+      p._setBlindRoom(data['blindRoom']);
       p.address = data['address'] as String?;
       p.known = (data['addresses'] as List? ?? [?p.address])
           .whereType<String>()
@@ -136,8 +149,8 @@ class LanPeer {
       lastSeen: a?.lastSeen ?? 0,
       software: a?.software ?? software,
       details: a?.details ?? details,
-      tools: a?.tools ?? tools,
-      canWake: a?.canWake ?? (wake != null),
+      tools: a?.tools ?? (lanOnline && tools),
+      canWake: a?.canWake ?? (!viaBlind && wake != null),
     );
   }
 }
@@ -178,11 +191,11 @@ List<String> lanPublicAddresses(List<(String, String)> adapters) {
   }.take(2).toList();
 }
 
-/// Pairings belong to this installation. No server URL, credential or account
-/// state is written into the directory or included in discovery records.
+/// 管理本机配对记录和设备的实时可达状态。
 class LanDirectory with WidgetsBindingObserver {
-  LanDirectory(this.changed);
+  LanDirectory(this.changed, {this.startBridge = FilesProcess.start});
   final VoidCallback changed;
+  final Future<FilesProcess> Function(String, String) startBridge;
   static const _type = '_openremote._tcp';
   late final LanIdentity _identity;
   bool identityUnavailable = false;
@@ -211,9 +224,16 @@ class LanDirectory with WidgetsBindingObserver {
   }
 
   static const _store = 'lan.pairs.v1', _share = 'lan.visible.v1';
+  static const _blindStore = 'lan.blindOrigin.v1';
+  static const _blindEnabledStore = 'lan.blindEnabled.v1';
+  static const _blindSharePermsStore = 'lan.blindSharePerms.v1';
   static const _recentStore = 'lan.recent.v1', _publicStore = 'lan.public.v1';
+  static const _revokedStore = 'lan.revoked.v1';
+  static const _maxRevoked = 16;
+  static const _revokedTtl = Duration(days: 14);
   static const maxRecent = 5;
   final paired = <String, LanPeer>{}, seen = <String, LanPeer>{};
+  final _revoked = <String, _RevokedPeer>{};
 
   /// Unpaired computers, newest first. Discovery cannot find one through
   /// Tailscale or a similar network, so its addresses are kept to pair again.
@@ -243,6 +263,37 @@ class LanDirectory with WidgetsBindingObserver {
   /// Whether this computer answers public addresses. Off unless the user asks:
   /// anyone on the internet may then reach the pairing port.
   bool allowPublic = false;
+  /// 当前生效的信令地址，跨网关闭时为空。
+  String _blindOrigin = '';
+  String get blindOrigin => _blindOrigin;
+  bool get blindEnabled => _blindOrigin.isNotEmpty;
+  bool _savingBlind = false;
+  BlindInvite? _blindInvite;
+  BlindInvite? get blindInvite => _blindInvite;
+  Timer? _blindExpiry;
+  bool _temporary = false;
+  LanPeer? _confirmedShare;
+  LanPeer? _pendingHost;
+  LanPeer? _activeHost;
+  BlindSharePermissions _sharePermissions = const BlindSharePermissions();
+  BlindSharePermissions get sharePermissions => _sharePermissions;
+  BlindSharePermissions _activeHostPerms = const BlindSharePermissions();
+  BlindSharePermissions _activeViewerPerms = const BlindSharePermissions();
+  BlindSharePermissions get activeSharePermissions => _activeViewerPerms;
+  ({String id, String token})? _sharedViewer;
+  void Function(LanPeer)? sharedHostEnded;
+  void Function(String, String)? sharedViewerEnded;
+  bool isSharedHost(LanPeer peer) => identical(_activeHost, peer);
+  Timer? _hostExpiry;
+  int shareCount = 0;
+  void Function(LanPeer, String)? shared;
+  void Function(LanPeer)? prepareSharedHost;
+  void Function(LanPeer)? prepareSharedFiles;
+  bool get confirmingShare => _temporary && (blindInviting || blindPairing);
+  bool get blindInviting => _blindExpiry != null;
+  String? blindError;
+  bool get blindPairing => pairing == 'blind';
+  bool get canInviteBlind => ORRemote.supported && visible && blindEnabled;
   String? _ticket, _hostPin;
   bool _codeOpen = false;
   Timer? _ticketRenewal;
@@ -272,6 +323,7 @@ class LanDirectory with WidgetsBindingObserver {
   VoidCallback? dismiss;
   void Function([String? reason])? pairingFailed;
   void Function(String, String)? prepare;
+  void Function(String id)? peerForgotten;
   VoidCallback? disconnected;
   void Function(String ref)? handoffEnded;
   String _usage = '';
@@ -332,6 +384,24 @@ class LanDirectory with WidgetsBindingObserver {
     }
     visible = ORRemote.supported && (prefs.getBool(_share) ?? true);
     allowPublic = ORRemote.supported && (prefs.getBool(_publicStore) ?? false);
+    final savedOrigin = prefs.get(_blindStore);
+    final savedEnabled = prefs.get(_blindEnabledStore);
+    final legacyEnabled = savedOrigin is String &&
+        (normalizeBlindOrigin(savedOrigin) ?? '').isNotEmpty;
+    if (savedEnabled is bool ? savedEnabled : legacyEnabled) {
+      _blindOrigin = builtinBlindOrigin();
+      if (savedOrigin != _blindOrigin) await _saveBlindOrigin();
+    }
+    final savedPerms = prefs.getString(_blindSharePermsStore);
+    if (savedPerms != null) {
+      try {
+        _sharePermissions = BlindSharePermissions.fromJson(
+          jsonDecode(savedPerms),
+        );
+      } catch (_) {
+        _sharePermissions = const BlindSharePermissions();
+      }
+    }
     for (final raw in prefs.getStringList(_store) ?? const <String>[]) {
       final p = LanPeer.restore(raw);
       if (p != null && p.id != d.id) paired[p.id] = p;
@@ -340,6 +410,21 @@ class LanDirectory with WidgetsBindingObserver {
       final p = LanPeer.restore(raw);
       if (p != null && p.id != d.id && !paired.containsKey(p.id)) recent.add(p);
     }
+    final rawRevoked = prefs.getStringList(_revokedStore) ?? const <String>[];
+    final cutoff = DateTime.now().subtract(_revokedTtl);
+    var prunedRevoked = false;
+    for (final raw in rawRevoked) {
+      final r = _RevokedPeer.restore(raw);
+      if (r == null ||
+          r.id == d.id ||
+          paired.containsKey(r.id) ||
+          r.at.isBefore(cutoff)) {
+        prunedRevoked = true;
+        continue;
+      }
+      _revoked[r.id] = r;
+    }
+    if (prunedRevoked) _saveRevoked();
     WidgetsBinding.instance.addObserver(this);
     _path = watchNetworkPath().listen((_) {
       for (final peer in paired.values) {
@@ -378,7 +463,7 @@ class LanDirectory with WidgetsBindingObserver {
         onTimeout: () => _device.name,
       );
       if (_closed) return;
-      final bridge = await FilesProcess.start(
+      final bridge = await startBridge(
         'lan',
         'openremote://local-network-v1',
       );
@@ -397,6 +482,7 @@ class LanDirectory with WidgetsBindingObserver {
         hostToken = '';
         port = 0;
         _ticket = null;
+        _resetBlind();
         for (final p in paired.values) {
           p.token = null;
           p.lastSeen = null;
@@ -428,7 +514,14 @@ class LanDirectory with WidgetsBindingObserver {
         'host': ORRemote.supported,
         'visible': visible,
         'public': allowPublic,
+        'blindOrigin': blindOrigin,
+        'sharePermissions': _sharePermissions.toJson(),
+        'blindRooms': {
+          for (final p in paired.values) p.id: ?p._blindRoom,
+        },
         'peers': [for (final p in paired.values) p.identity],
+        if (_revoked.isNotEmpty)
+          'revoked': [for (final r in _revoked.values) r.toBridge()],
       });
     } on LanIdentityUnavailable {
       // A rejected system prompt must not be reopened by the retry timer.
@@ -488,7 +581,8 @@ class LanDirectory with WidgetsBindingObserver {
   Future<LanJson> call(String id, String operation) async {
     final peer = paired[id];
     const denied = ORClientFailure('lan_unavailable');
-    if (peer == null || !ready || (!peer.online && operation != 'wake')) {
+    if (peer == null || !ready ||
+        (operation == 'wake' ? peer.wake == null || peer.viaBlind : !peer.lanOnline)) {
       throw denied;
     }
     final ref = (++_serial).toString();
@@ -533,7 +627,7 @@ class LanDirectory with WidgetsBindingObserver {
   }
 
   Future<void> _profile(LanPeer peer) async {
-    if (!peer.online || peer.loading) return;
+    if (!peer.lanOnline || peer.loading) return;
     peer.loading = true;
     try {
       final info = await call(peer.id, 'profile');
@@ -589,8 +683,45 @@ class LanDirectory with WidgetsBindingObserver {
   }
 
   void _receive(LanJson e) {
-    final id = e['id'] as String?;
+    final id = e['id'] is String ? e['id'] as String : null;
     switch (e['kind']) {
+      case 'blind-room':
+        final peer = paired[id];
+        if (peer == null || peer.token == null || peer.token != e['token']) {
+          return;
+        }
+        peer._setBlindRoom(e['room']);
+        unawaited(_save());
+        return;
+      case 'blind-presence':
+        final peer = paired[id];
+        if (e['token'] != null && e['token'] != peer?.token) return;
+        final online = e['online'], usage = e['usage'] ?? '';
+        if (!blindEnabled || e['origin'] != blindOrigin || peer == null ||
+            online is! bool || !const {'', 'lan', 'account'}.contains(usage)) {
+          return;
+        }
+        final next = online ? usage as String : null;
+        if (next == peer._blindUsage) return;
+        peer._blindUsage = next;
+        if (online && blindError == 'unavailable') blindError = null;
+      case 'blind-invite':
+        if (_blindExpiry == null || !canInviteBlind ||
+            e['origin'] != blindOrigin || _blindInvite != null) {
+          return;
+        }
+        if ((e['temporary'] ?? false) != _temporary) return;
+        _blindInvite = BlindInvite.fromEvent(e);
+        if (_blindInvite == null) _blindFailed('invalid');
+      case 'blind-error':
+        if (!blindEnabled || e['origin'] != blindOrigin) {
+          return;
+        }
+        final reason = e['reason'];
+        if (reason != 'unavailable' && _blindExpiry == null && !blindPairing) {
+          return;
+        }
+        _blindFailed(reason as String? ?? 'unavailable');
       case 'pairing-sign':
         if (_activeServicePin case final pin?) {
           unawaited(_sign(pin, e['ref'] as String, e['data'] as String));
@@ -661,7 +792,7 @@ class LanDirectory with WidgetsBindingObserver {
         device.address = e['address'] as String;
         device.trusted = e['trusted'] == true;
         seen[p.id] = device;
-        if (device.online &&
+        if (device.lanOnline &&
             (updated ||
                 device.profileTime == null ||
                 DateTime.now().difference(device.profileTime!) >
@@ -687,6 +818,14 @@ class LanDirectory with WidgetsBindingObserver {
       case 'confirm':
         final d = LanPeer.parse(e['device']);
         if (d == null || id == null) return;
+        final temporary = e['temporary'] == true;
+        if (temporary != confirmingShare ||
+            temporary && (e['incoming'] != blindInviting || question != null ||
+                _confirmedShare != null || d.id == _device.id ||
+                (!blindInviting && !d.desktop))) {
+          _bridge?.send({'kind': 'answer', 'id': id, 'allow': false});
+          return;
+        }
         question = id;
         unawaited(_ask(id, d, e['code'] as String, e['incoming'] == true));
       case 'dismiss':
@@ -694,13 +833,51 @@ class LanDirectory with WidgetsBindingObserver {
           question = null;
           dismiss?.call();
         }
+      case 'blind-shared':
+        final peer = LanPeer.parse(e['device']);
+        final token = e['token'];
+        final approved = _confirmedShare;
+        if (!confirmingShare || !ready || approved == null || peer == null ||
+            peer.id != approved.id || peer.pin != approved.pin ||
+            peer.platform != approved.platform || e['incoming'] != blindInviting ||
+            token is! String || token.isEmpty) {
+          return;
+        }
+        final incoming = blindInviting;
+        final perms = BlindSharePermissions.fromJson(e['permissions']);
+        _endBlindPairing();
+        shareCount++;
+        if (incoming) {
+          _clearSharedHost();
+          approved.token = token;
+          _activeHostPerms = perms;
+          _pendingHost = approved;
+          _hostExpiry = Timer(const Duration(minutes: 1), _clearSharedHost);
+        } else {
+          _activeViewerPerms = perms;
+          _sharedViewer = (id: approved.id, token: token);
+          shared?.call(peer, token);
+        }
+      case 'blind-share-ended':
+        if (e['incoming'] == true) {
+          final host = _activeHost ?? _pendingHost;
+          if (host == null || host.id != id || host.token != e['token']) return;
+          _clearSharedHost();
+        } else if (e['incoming'] == false) {
+          final viewer = _sharedViewer;
+          if (viewer == null || viewer.id != id || viewer.token != e['token']) return;
+          _sharedViewer = null;
+          sharedViewerEnded?.call(viewer.id, viewer.token);
+        }
       case 'paired':
+        if (confirmingShare || e['temporary'] == true) return;
         final d = LanPeer.parse(e['device']);
         if (d == null) return;
         final old = seen[d.id];
         d.token = e['token'] as String;
-        d.trusted = true;
+        d._setBlindRoom(e['blindRoom']);
         if (old != null && old.pin == d.pin) {
+          d.trusted = old.trusted || (!blindPairing && _blindExpiry == null);
           d.address = old.address;
           d.known = old.known;
           d.lastSeen = old.lastSeen;
@@ -708,15 +885,33 @@ class LanDirectory with WidgetsBindingObserver {
         }
         paired[d.id] = d;
         _forgotten.remove(d.id);
+        if (_revoked.remove(d.id) != null) _saveRevoked();
         removeRecent(d.id);
         unawaited(_profile(d));
+        _endBlindPairing();
         pairing = null;
         addressFailure = null;
         _dropInvite();
         _authorizePair(d);
         unawaited(_save());
         _probe();
+      case 'unpaired':
+        if (id == null) return;
+        final peer = paired[id];
+        if (peer == null || (e['token'] != null && e['token'] != peer.token)) {
+          return;
+        }
+        _applyForget(id, remote: true);
+        peerForgotten?.call(id);
+      case 'revoked-done':
+        if (id == null) return;
+        final cur = _revoked[id];
+        if (cur == null || (e['pin'] != null && cur.pin != e['pin'])) return;
+        _revoked.remove(id);
+        _saveRevoked();
+        return;
       case 'failed':
+        _endBlindPairing();
         pairing = null;
         _dropInvite();
         final reason = e['reason'] as String?;
@@ -733,7 +928,24 @@ class LanDirectory with WidgetsBindingObserver {
         _ticket = e['ticket'] as String?;
         _hostPin = e['pin'] as String?;
       case 'prepare':
-        if (id != null && paired.containsKey(id)) {
+        final pending = _pendingHost;
+        if (e['temporary'] == true) {
+          final role = e['role'];
+          if (role == 'host') {
+            if (pending == null || pending.id != id) return;
+            _hostExpiry?.cancel();
+            _hostExpiry = null;
+            _pendingHost = null;
+            _activeHost = pending;
+            prepareSharedHost?.call(pending);
+          } else if (role == 'files') {
+            final active = _activeHost;
+            if (active == null || active.id != id || !_activeHostPerms.files) {
+              return;
+            }
+            prepareSharedFiles?.call(active);
+          }
+        } else if (id != null && paired.containsKey(id)) {
           prepare?.call(e['role'] as String, id);
         }
       default:
@@ -743,14 +955,17 @@ class LanDirectory with WidgetsBindingObserver {
   }
 
   Future<void> _ask(String id, LanPeer p, String code, bool incoming) async {
+    final temporary = confirmingShare;
     var allow = false;
     try {
       if (await confirm?.call(p, code, incoming) == true &&
           !_closed &&
           question == id) {
         try {
-          await _identity.confirm();
-          identityUnavailable = false;
+          if (!temporary) {
+            await _identity.confirm();
+            identityUnavailable = false;
+          }
           allow = true;
         } catch (_) {
           identityUnavailable = true;
@@ -759,6 +974,7 @@ class LanDirectory with WidgetsBindingObserver {
       }
     } finally {
       if (!_closed && question == id) {
+        if (temporary && allow) _confirmedShare = p;
         _bridge?.send({'kind': 'answer', 'id': id, 'allow': allow});
         question = null;
       }
@@ -778,8 +994,179 @@ class LanDirectory with WidgetsBindingObserver {
     changed();
   }
 
+  /// 开关跨网连接。关掉时只停连接，持久化里的信令地址保持不变。
+  Future<bool> setBlindEnabled(bool enable) async {
+    if (_closed || _savingBlind) return false;
+    if (enable == blindEnabled) return true;
+    _savingBlind = true;
+    try {
+      if (enable && !await _saveBlindOrigin()) return false;
+      final saved = await _prefs.setBool(_blindEnabledStore, enable);
+      if (!saved) return false;
+    } catch (_) {
+      return false;
+    } finally {
+      _savingBlind = false;
+    }
+    if (_closed) return false;
+    _resetBlind();
+    _blindOrigin = enable ? builtinBlindOrigin() : '';
+    _bridge?.send({'kind': 'blind-config', 'blindOrigin': _blindOrigin});
+    changed();
+    return true;
+  }
+
+  Future<bool> _saveBlindOrigin() async {
+    try {
+      return await _prefs.setString(_blindStore, builtinBlindOrigin());
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 更新一次性临时共享的权限配置，并同步给本地跨网核心。
+  Future<void> setSharePermissions(BlindSharePermissions next) async {
+    if (_closed || next == _sharePermissions) return;
+    _sharePermissions = next;
+    try {
+      await _prefs.setString(_blindSharePermsStore, jsonEncode(next.toJson()));
+    } catch (_) {}
+    if (_closed) return;
+    _bridge?.send({
+      'kind': 'blind-share-permissions',
+      'sharePermissions': next.toJson(),
+    });
+    changed();
+  }
+
+  void releaseSharedViewer(String id, String token) {
+    if (_sharedViewer == (id: id, token: token)) _sharedViewer = null;
+  }
+
+  void _clearSharedHost() {
+    _hostExpiry?.cancel();
+    _hostExpiry = null;
+    _pendingHost = null;
+    final active = _activeHost;
+    _activeHost = null;
+    if (active != null) sharedHostEnded?.call(active);
+  }
+
+  void _resetBlind() {
+    _clearSharedHost();
+    final viewer = _sharedViewer;
+    _sharedViewer = null;
+    if (viewer != null) sharedViewerEnded?.call(viewer.id, viewer.token);
+    _endBlindPairing();
+    for (final peer in paired.values) {
+      peer._blindUsage = null;
+    }
+  }
+
+  void _cancelBlindInvite() {
+    if (_blindExpiry == null) return;
+    _clearConfirmation();
+    _blindExpiry?.cancel();
+    _blindExpiry = null;
+    _blindInvite = null;
+    _bridge?.send({'kind': 'blind-invite', 'allow': false, 'temporary': _temporary});
+  }
+
+  void _clearConfirmation() {
+    if (confirmingShare && question != null) {
+      question = null;
+      dismiss?.call();
+    }
+    _confirmedShare = null;
+  }
+
+  void _endBlindPairing() {
+    if (blindPairing) _clearConfirmation();
+    _cancelBlindInvite();
+    if (blindPairing) pairing = null;
+    blindError = null;
+  }
+
+  void _blindFailed(String reason) {
+    final outgoing = blindPairing;
+    _endBlindPairing();
+    blindError = reason;
+    if (outgoing) pairingFailed?.call(reason);
+  }
+
+  bool showBlindInvite(bool allow, {bool temporary = false}) {
+    if (_closed) return false;
+    if (!allow) {
+      _cancelBlindInvite();
+    } else {
+      if (!ready || !canInviteBlind || _blindExpiry != null ||
+          pairing != null || connecting.isNotEmpty) {
+        return false;
+      }
+      blindError = null;
+      _temporary = temporary;
+      _blindExpiry = Timer(Duration(minutes: temporary ? 10 : 5), () {
+        _blindFailed('expired');
+        changed();
+      });
+      _bridge?.send({'kind': 'blind-invite', 'allow': true, 'temporary': temporary});
+    }
+    changed();
+    return true;
+  }
+
+  bool pairBlind(String raw, {bool? temporary}) {
+    final invitation = BlindInvite.parse(raw);
+    if (_closed || !ready || !blindEnabled || invitation == null ||
+        (temporary != null && invitation.temporary != temporary) ||
+        _blindExpiry != null || pairing != null || connecting.isNotEmpty) {
+      return false;
+    }
+    blindError = null;
+    _temporary = invitation.temporary;
+    pairing = 'blind';
+    _bridge?.send({
+      'kind': 'blind-pair',
+      if (invitation.code.isNotEmpty)
+        'code': invitation.code
+      else ...{
+        'ticket': invitation.ticket,
+        'device': {'pin': invitation.pin},
+      },
+    });
+    changed();
+    return true;
+  }
+
   void forget(String id) {
-    _bridge?.send({'kind': 'forget', 'id': id});
+    final p = paired[id];
+    final addresses = p != null
+        ? {?p.address, ...p.known}.toList()
+        : const <String>[];
+    if (p != null) {
+      _revoked.remove(id);
+      _revoked[id] = _RevokedPeer(
+        id: p.id,
+        pin: p.pin,
+        platform: p.platform,
+        room: p._blindRoom ?? '',
+        at: DateTime.now(),
+      );
+      while (_revoked.length > _maxRevoked) {
+        _revoked.remove(_revoked.keys.first);
+      }
+      _saveRevoked();
+    }
+    _bridge?.send({
+      'kind': 'forget',
+      'id': id,
+      if (addresses.isNotEmpty) 'addresses': addresses,
+    });
+    _applyForget(id, remote: false);
+    changed();
+  }
+
+  void _applyForget(String id, {required bool remote}) {
     final p = paired.remove(id);
     // Discovery lists it again if it really is nearby.
     seen.remove(id);
@@ -787,8 +1174,10 @@ class LanDirectory with WidgetsBindingObserver {
       p.token = null;
       p.trusted = false;
       p.lastSeen = null;
+      p._blindUsage = null;
+      p._blindRoom = null;
       _manual.removeAll(p.known);
-      _forgotten[id] = DateTime.now();
+      if (!remote) _forgotten[id] = DateTime.now();
       if (p.desktop && p.known.isNotEmpty) {
         recent
           ..removeWhere((r) => r.id == id)
@@ -798,8 +1187,11 @@ class LanDirectory with WidgetsBindingObserver {
       }
     }
     unawaited(_save());
-    changed();
   }
+
+  void _saveRevoked() => _prefs.setStringList(_revokedStore, [
+    for (final r in _revoked.values) jsonEncode(r.toJson()),
+  ]).ignore();
 
   void _saveRecent() => _prefs.setStringList(_recentStore, [
     for (final p in recent) jsonEncode(p.remembered),
@@ -884,6 +1276,7 @@ class LanDirectory with WidgetsBindingObserver {
 
   void setVisible(bool value) {
     if (!ready) return;
+    if (!value) _cancelBlindInvite();
     visible = value;
     _bridge?.send({'kind': 'visible', 'visible': value});
     _prefs.setBool(_share, value).ignore();
@@ -987,6 +1380,7 @@ class LanDirectory with WidgetsBindingObserver {
   bool addAddress(String raw) {
     final uri = Uri.tryParse(raw.trim());
     if (uri == null || uri.scheme != 'openremote') return addAddresses([raw]);
+    if (uri.host == 'blind' || uri.host == 'share') return pairBlind(raw);
     final invite = LanInvite.parse(uri);
     return invite != null && addInvite(invite);
   }
@@ -1098,7 +1492,7 @@ class LanDirectory with WidgetsBindingObserver {
     final routed = {
       ..._manual,
       for (final p in paired.values)
-        if (p.online) p.address! else ...p.known,
+        if (p.address case final address? when p.lanOnline) address else ...p.known,
     }..removeAll(_addresses)..removeAll(_public);
     final targets = {
       ...routed,
@@ -1139,6 +1533,7 @@ class LanDirectory with WidgetsBindingObserver {
 
   void dispose() {
     _closed = true;
+    _resetBlind();
     _addressTimeout?.cancel();
     _ticketRenewal?.cancel();
     _cancelPending();
@@ -1149,5 +1544,61 @@ class LanDirectory with WidgetsBindingObserver {
     unawaited(_stopDiscovery());
     _bridge?.stop();
     _bridge = null;
+  }
+}
+
+class _RevokedPeer {
+  _RevokedPeer({
+    required this.id,
+    required this.pin,
+    required this.platform,
+    required this.room,
+    required this.at,
+  });
+
+  final String id, pin, platform, room;
+  final DateTime at;
+
+  static final _idPattern = RegExp(r'^[a-f0-9]{32}$');
+  static final _keyPattern = RegExp(r'^[a-f0-9]{64}$');
+
+  LanJson toBridge() => {
+    'id': id,
+    'pin': pin,
+    if (platform.isNotEmpty) 'platform': platform,
+    if (room.isNotEmpty) 'blindRoom': room,
+  };
+
+  LanJson toJson() => {
+    ...toBridge(),
+    'at': at.millisecondsSinceEpoch,
+  };
+
+  static _RevokedPeer? restore(String raw) {
+    try {
+      final data = jsonDecode(raw) as LanJson;
+      final id = data['id'];
+      final pin = data['pin'];
+      final platform = data['platform'] as String? ?? '';
+      final room = data['blindRoom'] as String? ?? '';
+      final at = data['at'];
+      if (id is! String ||
+          !_idPattern.hasMatch(id) ||
+          pin is! String ||
+          !_keyPattern.hasMatch(pin) ||
+          (room.isNotEmpty && !_keyPattern.hasMatch(room)) ||
+          at is! int) {
+        return null;
+      }
+      return _RevokedPeer(
+        id: id,
+        pin: pin,
+        platform: platform,
+        room: room,
+        at: DateTime.fromMillisecondsSinceEpoch(at),
+      );
+    } catch (_) {
+      return null;
+    }
   }
 }

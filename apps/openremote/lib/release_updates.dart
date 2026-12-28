@@ -16,6 +16,7 @@ import 'package:package_info_plus/package_info_plus.dart';
 import 'package:pub_semver/pub_semver.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import 'app_version.dart';
 import 'logging/app_logger.dart';
 import 'logging/update_events.dart';
 import 'release_installer.dart';
@@ -49,6 +50,7 @@ class AppRelease {
     this.sha256,
     this.sources = const [],
     this.page,
+    this.externalOnly = false,
   });
 
   final Version version;
@@ -60,6 +62,7 @@ class AppRelease {
   final String? sha256;
   final List<Uri> sources;
   final Uri? page;
+  final bool externalOnly;
 }
 
 class _DownloadMetadata {
@@ -251,7 +254,7 @@ class ReleaseUpdates extends ChangeNotifier {
     this.speedWindow = const Duration(seconds: 15),
     this.log = AppLogger.log,
   }) : _client = client ?? http.Client(),
-       _installedBuild = installedBuild ?? PackageInfo.fromPlatform,
+       _installedBuild = installedBuild ?? readAppPackageInfo,
        _platform = platform ?? defaultTargetPlatform,
        _installer =
            installer ?? ReleaseInstaller(platform ?? defaultTargetPlatform),
@@ -286,10 +289,24 @@ class ReleaseUpdates extends ChangeNotifier {
   }
 
   static final _sha256Pattern = RegExp(r'^[0-9a-f]{64}$');
-  static const _repository = 'pepedd864/open-remote-releases';
+  static const _repository = 'MoMent-NT/open-remote';
   static final _tagPattern = RegExp(
-    r'^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$',
+    r'^(?:v|MF)(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?$',
   );
+
+  static String _stripTagPrefix(String raw) {
+    if (raw.startsWith('MF') || raw.startsWith('mf')) return raw.substring(2);
+    if (raw.startsWith('v') || raw.startsWith('V')) return raw.substring(1);
+    return raw;
+  }
+
+  static Version _parseVersion(String raw) =>
+      Version.parse(_stripTagPrefix(raw.trim()));
+
+  static bool _matchesTagChannel(String tag, String installedRaw) {
+    final mf = installedRaw.trim().toUpperCase().startsWith('MF');
+    return mf ? tag.startsWith('MF') : tag.startsWith('v');
+  }
   // Builds up to 0.3.0 look for, and cache, the APK under this name.
   static const _legacyApk = 'open-remote-android-preview.apk';
   static const _checkInterval = Duration(hours: 2);
@@ -357,7 +374,7 @@ class ReleaseUpdates extends ChangeNotifier {
   bool get updateRequired =>
       minimumVersion != null &&
       installedBuild != null &&
-      Version.parse(installedBuild!.version) < minimumVersion!;
+      _parseVersion(installedBuild!.version) < minimumVersion!;
   bool get showUpdateNotice =>
       updateRequired || (installedYanked && !_yankDismissed);
 
@@ -369,8 +386,11 @@ class ReleaseUpdates extends ChangeNotifier {
 
   static Version? _policyVersion(Object? raw) {
     if (raw is! String) return null;
-    final tag = raw.startsWith('v') ? raw : 'v$raw';
-    return _tagPattern.hasMatch(tag) ? Version.parse(tag.substring(1)) : null;
+    final trimmed = raw.trim();
+    final tag = (trimmed.startsWith('v') || trimmed.startsWith('MF'))
+        ? trimmed
+        : 'v$trimmed';
+    return _tagPattern.hasMatch(tag) ? _parseVersion(tag) : null;
   }
 
   String? get _packageName => kIsWeb
@@ -480,7 +500,7 @@ class ReleaseUpdates extends ChangeNotifier {
       final build = installedBuild ?? await _installedBuild();
       if (_disposed) return;
       installedBuild = build;
-      final version = Version.parse(build.version);
+      final version = _parseVersion(build.version);
       final signed = _customBaseUri != null
           ? null
           : await SignedUpdateFeed.fetch(_client, key: feedKey, log: log);
@@ -511,8 +531,9 @@ class ReleaseUpdates extends ChangeNotifier {
         if (entry['yanked'] == true &&
             entry['draft'] != true &&
             tag is String &&
-            _tagPattern.hasMatch(tag)) {
-          withdrawn.add(Version.parse(tag.substring(1)));
+            _tagPattern.hasMatch(tag) &&
+            _matchesTagChannel(tag, build.version)) {
+          withdrawn.add(_parseVersion(tag));
         }
       }
       final globalMinimum = _policyVersion(policy['min_version']);
@@ -523,13 +544,15 @@ class ReleaseUpdates extends ChangeNotifier {
         final tag = entry['tag_name'];
         if (tag is! String ||
             !_tagPattern.hasMatch(tag) ||
+            !_matchesTagChannel(tag, build.version) ||
             entry['draft'] == true ||
             (!includePreviews && entry['prerelease'] == true)) {
           continue;
         }
+        final externalOnly = entry['external_only'] == true;
         final package = _packageName;
         String? digest;
-        if (package != null) {
+        if (package != null && !externalOnly) {
           final assets = entry['assets'];
           final asset = assets is! List
               ? null
@@ -543,7 +566,7 @@ class ReleaseUpdates extends ChangeNotifier {
             digest = raw;
           }
         }
-        final candidate = Version.parse(tag.substring(1));
+        final candidate = _parseVersion(tag);
         if (withdrawn.contains(candidate)) continue;
         final body = entry['body'];
         final entryRelease = AppRelease(
@@ -563,6 +586,7 @@ class ReleaseUpdates extends ChangeNotifier {
           page: signed == null || signed.pages.isEmpty
               ? null
               : Uri.parse(signed.pages.first.replaceAll('{tag}', tag)),
+          externalOnly: externalOnly,
         );
         if (candidate == version) current = entryRelease;
         if (candidate > version &&
@@ -608,7 +632,7 @@ class ReleaseUpdates extends ChangeNotifier {
           ? (installedYanked || updateRequired
                 ? UpdateStatus.unavailable
                 : UpdateStatus.current)
-          : canDownload
+          : canDownload && !newest.externalOnly
           ? UpdateStatus.available
           : UpdateStatus.externalAvailable;
       log('update_check', {
@@ -639,6 +663,22 @@ class ReleaseUpdates extends ChangeNotifier {
     final response = await _client
         .get(uri, headers: {'Accept': 'application/json'})
         .timeout(const Duration(seconds: 10));
+    if (response.statusCode == 404 && _customBaseUri == null) {
+      final atomUri = Uri.https('github.com', '/$_repository/releases.atom');
+      final atomResponse = await _client
+          .get(
+            atomUri,
+            headers: {'Accept': 'application/atom+xml, application/xml'},
+          )
+          .timeout(const Duration(seconds: 10));
+      if (atomResponse.statusCode != 200) {
+        throw StateError(
+          'Update source returned HTTP ${atomResponse.statusCode}',
+        );
+      }
+      log('update_feed', {'source': 'github', 'result': 'unsigned'});
+      return _parseReleasesAtom(utf8.decode(atomResponse.bodyBytes));
+    }
     if (response.statusCode != 200) {
       throw StateError('Update source returned HTTP ${response.statusCode}');
     }
@@ -647,6 +687,51 @@ class ReleaseUpdates extends ChangeNotifier {
       'result': 'unsigned',
     });
     return jsonDecode(utf8.decode(response.bodyBytes));
+  }
+
+  static List<Map<String, dynamic>> _parseReleasesAtom(String xml) {
+    final entryPattern = RegExp(r'<entry\b[^>]*>([\s\S]*?)</entry>');
+    final tagPattern = RegExp(
+      r'<link[^>]+href="[^"]*/releases/tag/([^"/?#]+)"',
+    );
+    final contentPattern = RegExp(r'<content[^>]*>([\s\S]*?)</content>');
+    final entries = <Map<String, dynamic>>[];
+    for (final match in entryPattern.allMatches(xml)) {
+      final block = match.group(1) ?? '';
+      final tagMatch = tagPattern.firstMatch(block);
+      if (tagMatch == null) continue;
+      final tag = Uri.decodeComponent(tagMatch.group(1)!);
+      var notes = '';
+      final contentMatch = contentPattern.firstMatch(block);
+      if (contentMatch != null) {
+        final raw = contentMatch.group(1) ?? '';
+        notes = raw
+            .replaceAll('&lt;', '<')
+            .replaceAll('&gt;', '>')
+            .replaceAll('&quot;', '"')
+            .replaceAll('&#39;', "'")
+            .replaceAll('&apos;', "'")
+            .replaceAll('&amp;', '&')
+            .replaceAll(RegExp(r'</p>|<br\s*/?>|</li>', caseSensitive: false), '\n')
+            .replaceAll(RegExp(r'<[^>]+>'), '')
+            .replaceAll('&lt;', '<')
+            .replaceAll('&gt;', '>')
+            .replaceAll('&quot;', '"')
+            .replaceAll('&#39;', "'")
+            .replaceAll('&apos;', "'")
+            .replaceAll('&amp;', '&')
+            .replaceAll(RegExp(r'\n{3,}'), '\n\n')
+            .trim();
+      }
+      entries.add({
+        'tag_name': tag,
+        'prerelease': false,
+        'draft': false,
+        'body': notes,
+        'external_only': true,
+      });
+    }
+    return entries;
   }
 
   Future<void> download() async {
@@ -842,7 +927,9 @@ class ReleaseUpdates extends ChangeNotifier {
     }
     _setTransfer(UpdateTransfer.installing);
     _handoff = true;
-    log('update_install', {'version': ?_downloadTag?.substring(1)});
+    log('update_install', {
+      'version': ?(_downloadTag == null ? null : _stripTagPrefix(_downloadTag!)),
+    });
     try {
       await _installer.restart(_stage!, _download!, prepareToQuit);
     } catch (error) {
@@ -901,7 +988,7 @@ class ReleaseUpdates extends ChangeNotifier {
     try {
       final permission = await _installer.requestAndroidInstall(
         _archive!,
-        _downloadTag!.substring(1),
+        _stripTagPrefix(_downloadTag!),
       );
       _setTransfer(
         permission ? UpdateTransfer.permission : UpdateTransfer.confirmation,
@@ -1261,7 +1348,7 @@ class ReleaseUpdates extends ChangeNotifier {
     } else if (activeTag != null && meta.tag != activeTag) {
       stale = true;
     } else if (activeTag == null && _tagPattern.hasMatch(meta.tag)) {
-      final metaVersion = Version.parse(meta.tag.substring(1));
+      final metaVersion = _parseVersion(meta.tag);
       if (metaVersion <= installedVersion) {
         stale = true;
       }
