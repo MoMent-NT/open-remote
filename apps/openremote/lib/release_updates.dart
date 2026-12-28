@@ -503,7 +503,12 @@ class ReleaseUpdates extends ChangeNotifier {
       final version = _parseVersion(build.version);
       final signed = _customBaseUri != null
           ? null
-          : await SignedUpdateFeed.fetch(_client, key: feedKey, log: log);
+          : await SignedUpdateFeed.fetch(
+              _client,
+              key: feedKey,
+              timeout: const Duration(seconds: 4),
+              log: log,
+            );
       if (_disposed) return;
       if (signed != null) {
         if (signed.serial < _feedSerial) {
@@ -651,26 +656,111 @@ class ReleaseUpdates extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// The unsigned feed of a self-hosted source, or GitHub's own when no signed
-  /// copy can be read. Packages then come from that same source only.
+  static const _plainFeedMirrors = [
+    'https://fastly.jsdelivr.net/gh/$_repository@master/.github/update-feed.json',
+    'https://gcore.jsdelivr.net/gh/$_repository@master/.github/update-feed.json',
+    'https://testingcf.jsdelivr.net/gh/$_repository@master/.github/update-feed.json',
+    'https://cdn.jsdelivr.net/gh/$_repository@master/.github/update-feed.json',
+  ];
+
+  /// The unsigned feed of a self-hosted source, or GitHub's own (with jsDelivr
+  /// mirrors and releases.atom fallback) when no signed copy can be read.
+  /// Packages then come from that same source only.
   Future<Object?> _plainFeed() async {
-    final uri = _customBaseUri != null
-        ? _customUri('update-feed.json')
-        : Uri.https(
-            'raw.githubusercontent.com',
-            '/$_repository/master/.github/update-feed.json',
+    if (_customBaseUri != null) {
+      final uri = _customUri('update-feed.json');
+      final response = await _client
+          .get(uri, headers: {'Accept': 'application/json'})
+          .timeout(const Duration(seconds: 10));
+      if (response.statusCode != 200) {
+        throw StateError('Update source returned HTTP ${response.statusCode}');
+      }
+      log('update_feed', {'source': 'custom', 'result': 'unsigned'});
+      return jsonDecode(utf8.decode(response.bodyBytes));
+    }
+
+    var sawNotFound = false;
+    Object? lastError;
+
+    // Try raw.githubusercontent.com first so uncached GitHub wins when reachable.
+    final githubUri = Uri.https(
+      'raw.githubusercontent.com',
+      '/$_repository/master/.github/update-feed.json',
+    );
+    try {
+      final response = await _client
+          .get(githubUri, headers: {'Accept': 'application/json'})
+          .timeout(const Duration(seconds: 4));
+      if (response.statusCode == 200) {
+        final decoded = jsonDecode(utf8.decode(response.bodyBytes));
+        if (decoded is List || decoded is Map) {
+          log('update_feed', {'source': 'github', 'result': 'unsigned'});
+          return decoded;
+        }
+        throw const FormatException('Invalid update feed format');
+      }
+      if (response.statusCode == 404) sawNotFound = true;
+      lastError = StateError(
+        'Update source returned HTTP ${response.statusCode}',
+      );
+      log('update_feed_failed', {
+        'source': 'github',
+        ...updateFailure(lastError),
+      });
+    } catch (error) {
+      lastError = error;
+      log('update_feed_failed', {
+        'source': 'github',
+        ...updateFailure(error),
+      });
+    }
+
+    // Race jsDelivr mirrors concurrently (works directly in mainland China).
+    final done = Completer<Object?>();
+    Future<void> askMirror(String rawUrl) async {
+      final uri = Uri.parse(rawUrl);
+      final source = updateSource(uri);
+      try {
+        final response = await _client
+            .get(uri, headers: {'Accept': 'application/json'})
+            .timeout(const Duration(seconds: 8));
+        if (response.statusCode != 200) {
+          if (response.statusCode == 404) sawNotFound = true;
+          throw StateError(
+            'Update source returned HTTP ${response.statusCode}',
           );
-    final response = await _client
-        .get(uri, headers: {'Accept': 'application/json'})
-        .timeout(const Duration(seconds: 10));
-    if (response.statusCode == 404 && _customBaseUri == null) {
+        }
+        final decoded = jsonDecode(utf8.decode(response.bodyBytes));
+        if (decoded is! List && decoded is! Map) {
+          throw const FormatException('Invalid update feed format');
+        }
+        log('update_feed', {'source': source, 'result': 'unsigned'});
+        if (!done.isCompleted) done.complete(decoded);
+      } catch (error) {
+        lastError = error;
+        log('update_feed_failed', {
+          'source': source,
+          ...updateFailure(error),
+        });
+      }
+    }
+
+    unawaited(
+      Future.wait(_plainFeedMirrors.map(askMirror)).then((_) {
+        if (!done.isCompleted) done.complete(null);
+      }),
+    );
+    final mirrorResult = await done.future;
+    if (mirrorResult != null) return mirrorResult;
+
+    if (sawNotFound) {
       final atomUri = Uri.https('github.com', '/$_repository/releases.atom');
       final atomResponse = await _client
           .get(
             atomUri,
             headers: {'Accept': 'application/atom+xml, application/xml'},
           )
-          .timeout(const Duration(seconds: 10));
+          .timeout(const Duration(seconds: 8));
       if (atomResponse.statusCode != 200) {
         throw StateError(
           'Update source returned HTTP ${atomResponse.statusCode}',
@@ -679,14 +769,8 @@ class ReleaseUpdates extends ChangeNotifier {
       log('update_feed', {'source': 'github', 'result': 'unsigned'});
       return _parseReleasesAtom(utf8.decode(atomResponse.bodyBytes));
     }
-    if (response.statusCode != 200) {
-      throw StateError('Update source returned HTTP ${response.statusCode}');
-    }
-    log('update_feed', {
-      'source': _customBaseUri != null ? 'custom' : 'github',
-      'result': 'unsigned',
-    });
-    return jsonDecode(utf8.decode(response.bodyBytes));
+
+    throw lastError ?? StateError('Update source unavailable');
   }
 
   static List<Map<String, dynamic>> _parseReleasesAtom(String xml) {

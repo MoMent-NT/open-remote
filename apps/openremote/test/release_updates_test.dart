@@ -150,8 +150,8 @@ void main() {
     var requests = 0;
     var online = true;
     final updates = updater(
-      MockClient((_) async {
-        requests++;
+      MockClient((request) async {
+        if (request.url.host == 'raw.githubusercontent.com') requests++;
         return online
             ? http.Response.bytes(utf8.encode(jsonEncode([release('v0.1.2')])), 200)
             : http.Response('', 503);
@@ -373,8 +373,8 @@ void main() {
   test('coalesces simultaneous checks and reports lookup failures', () async {
     var requests = 0;
     final updates = updater(
-      MockClient((_) async {
-        requests++;
+      MockClient((request) async {
+        if (request.url.host == 'raw.githubusercontent.com') requests++;
         return http.Response('', 503);
       }),
     );
@@ -2153,6 +2153,74 @@ void main() {
       expect(updates.release?.tag, 'MF0.2.0-B');
       expect(updates.release?.externalOnly, isTrue);
       expect(updates.release?.notes, 'Line 1 & details\nLine 2');
+      expect(
+        updates.releasePageUri.toString(),
+        'https://github.com/MoMent-NT/open-remote/releases/tag/MF0.2.0-B',
+      );
+    },
+  );
+
+  test(
+    'falls back to jsDelivr mirror when raw.githubusercontent.com fails',
+    () async {
+      final updates = updater(
+        MockClient((request) async {
+          if (request.url.host == 'raw.githubusercontent.com' ||
+              request.url.host == 'cdn.jsdelivr.net') {
+            throw const SocketException('Connection reset by peer');
+          }
+          if (request.url.host == 'fastly.jsdelivr.net' &&
+              request.url.path ==
+                  '/gh/MoMent-NT/open-remote@master/.github/update-feed.json') {
+            return http.Response.bytes(
+              utf8.encode(jsonEncode([release('MF0.1.0-B')])),
+              200,
+            );
+          }
+          return http.Response('Not Found', 404);
+        }),
+        installedVersion: 'MF0.1.0-B',
+      );
+      addTearDown(updates.dispose);
+
+      await updates.check();
+      expect(updates.status, UpdateStatus.current);
+      expect(updates.installedRelease?.tag, 'MF0.1.0-B');
+    },
+  );
+
+  test(
+    'detects newer MF release via jsDelivr mirror when GitHub is unreachable',
+    () async {
+      final updates = updater(
+        MockClient((request) async {
+          if (request.url.host == 'raw.githubusercontent.com') {
+            throw const SocketException('Connection reset by peer');
+          }
+          if (request.url.host == 'gcore.jsdelivr.net' &&
+              request.url.path ==
+                  '/gh/MoMent-NT/open-remote@master/.github/update-feed.json') {
+            return http.Response.bytes(
+              utf8.encode(
+                jsonEncode([
+                  {
+                    ...release('MF0.2.0-B'),
+                    'external_only': true,
+                  },
+                ]),
+              ),
+              200,
+            );
+          }
+          throw const SocketException('Connection reset by peer');
+        }),
+        installedVersion: 'MF0.1.0-B',
+      );
+      addTearDown(updates.dispose);
+
+      await updates.check();
+      expect(updates.status, UpdateStatus.externalAvailable);
+      expect(updates.release?.tag, 'MF0.2.0-B');
       expect(
         updates.releasePageUri.toString(),
         'https://github.com/MoMent-NT/open-remote/releases/tag/MF0.2.0-B',

@@ -26,6 +26,8 @@ const _hosts = {
   'cnb.cool': 'cnb',
   'cdn.jsdelivr.net': 'jsdelivr',
   'fastly.jsdelivr.net': 'jsdelivr-fastly',
+  'gcore.jsdelivr.net': 'jsdelivr-gcore',
+  'testingcf.jsdelivr.net': 'jsdelivr-cf',
   'raw.githubusercontent.com': 'github',
   'github.com': 'github',
 };
