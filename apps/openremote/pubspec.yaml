@@ -6,7 +6,7 @@
 name: openremote_app
 description: OpenRemote 远程 desktop and mobile app.
 publish_to: none
-version: 0.1.0-B+126
+version: 0.1.1-B+127
 
 environment:
   sdk: ^3.14.0
