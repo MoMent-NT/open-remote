@@ -428,6 +428,17 @@ func TestBlindSharePermissionsSync(t *testing.T) {
 	}
 	a.configureBlind("")
 	b.configureBlind("")
+	a.mu.Lock()
+	aShare := a.blind.share
+	a.mu.Unlock()
+	b.mu.Lock()
+	bShare := b.blind.share
+	b.mu.Unlock()
+	if aShare == nil || bShare == nil || aShare.ctx.Err() != nil || bShare.ctx.Err() != nil {
+		t.Fatal("configureBlind(\"\") interrupted active temporary share")
+	}
+	a.endShare(aShare)
+	b.endShare(bShare)
 	waitBlind(t, a, "", "blind-share-ended")
 	waitBlind(t, b, "", "blind-share-ended")
 }
@@ -605,7 +616,13 @@ func exerciseDesktop(t *testing.T, a, b fixture, live bool, access string, tempo
 		t.Fatal("no channel over the rendezvous")
 	}
 	if temporary {
-		b.configureBlind("")
+		b.mu.Lock()
+		s := b.blind.share
+		b.mu.Unlock()
+		if s == nil {
+			t.Fatal("missing temporary share on host")
+		}
+		b.endShare(s)
 	} else {
 		b.forget(a.self.ID)
 	}
@@ -1030,4 +1047,129 @@ func TestBlindAssistSiteWorksWithoutLongTermOrigin(t *testing.T) {
 			time.Sleep(10 * time.Millisecond)
 		}
 	}
+}
+
+func TestBlindAssistCancelDuringSiteInit(t *testing.T) {
+	_, server := newBlindRelay(t)
+	h := blindFixture(t, "b", "windows", true)
+	entered := make(chan struct{})
+	release := make(chan struct{})
+
+	h.mu.Lock()
+	h.blind.newAssistSite = func(origin string) (*blindsignal.Site, error) {
+		close(entered)
+		<-release
+		return blindsignal.NewSite(origin, server.Client())
+	}
+	h.mu.Unlock()
+
+	h.showBlindCode(true, true, server.URL)
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for assist site init to start")
+	}
+
+	// Cancel while site initialization is still in flight.
+	h.showBlindCode(false, true)
+	close(release)
+
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		h.mu.Lock()
+		done := h.blind.assistPending == 0 && h.blind.assistInvite == nil && h.blind.assistSite == nil && h.blind.assistOrigin == ""
+		h.mu.Unlock()
+		if done {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("canceled assist site init did not clean up")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// Ensure no stale blind-invite event was emitted.
+	select {
+	case e := <-h.events:
+		if e["kind"] == "blind-invite" {
+			t.Fatalf("unexpected blind-invite emitted after cancellation: %+v", e)
+		}
+	case <-time.After(100 * time.Millisecond):
+	}
+}
+
+func TestBlindConfigureDoesNotInterruptActiveAssist(t *testing.T) {
+	_, server := newBlindRelay(t)
+	a, b := blindFixture(t, "a", "android", false), blindFixture(t, "b", "windows", true)
+
+	for _, f := range []fixture{a, b} {
+		site, err := blindsignal.NewSite(server.URL, server.Client())
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		f.mu.Lock()
+		f.blind.assistOrigin = server.URL
+		f.blind.assistSite = site
+		f.blind.assistCtx = ctx
+		f.blind.assistCancel = cancel
+		f.mu.Unlock()
+	}
+
+	b.showBlindCode(true, true, server.URL)
+	e := waitBlind(t, b, "", "blind-invite")
+	a.blindPair(command{Code: e["code"].(string), Temporary: true, BlindOrigin: server.URL})
+	x, y := waitBlind(t, a, "", "confirm"), waitBlind(t, b, "", "confirm")
+	for i, f := range []fixture{a, b} {
+		f.mu.Lock()
+		f.pending[[]event{x, y}[i]["id"].(string)] <- true
+		f.mu.Unlock()
+	}
+	waitBlind(t, a, "", "blind-shared")
+	waitBlind(t, b, "", "blind-shared")
+
+	// Resetting long-term cross-network config must NOT interrupt active temporary assist.
+	b.configureBlind("")
+	b.mu.Lock()
+	bShare := b.blind.share
+	bAlive := bShare != nil && bShare.ctx.Err() == nil && b.blind.assistSite != nil
+	b.mu.Unlock()
+	if !bAlive {
+		t.Fatal("configureBlind(\"\") interrupted active temporary assist")
+	}
+
+	a.configureBlind("")
+	a.mu.Lock()
+	aShare := a.blind.share
+	aAlive := aShare != nil && aShare.ctx.Err() == nil && a.blind.assistSite != nil
+	a.mu.Unlock()
+	if !aAlive {
+		t.Fatal("configureBlind(\"\") interrupted active viewer temporary assist")
+	}
+
+	// Verify shareGrant strictly enforces Microphone and Gamepad bounds.
+	perms := SharePermissions{Clipboard: true, Audio: true, Files: false, Microphone: false, Gamepad: false}
+	if shareGrant(message{Mode: "control", Microphone: true}, perms) {
+		t.Fatal("shareGrant allowed unauthorized microphone")
+	}
+	if shareGrant(message{Mode: "control", Gamepad: true}, perms) {
+		t.Fatal("shareGrant allowed unauthorized gamepad")
+	}
+	if shareGrant(message{Mode: "files", Files: true, Microphone: true}, SharePermissions{Files: true, Microphone: true}) {
+		t.Fatal("shareGrant allowed microphone on files mode")
+	}
+	if !shareGrant(message{Mode: "control", Audio: true, Microphone: true, Gamepad: true}, SharePermissions{Audio: true, Microphone: true, Gamepad: true}) {
+		t.Fatal("shareGrant rejected authorized microphone/gamepad")
+	}
+	if !validGrant("control", message{Mode: "control", Microphone: true, Gamepad: true}) {
+		t.Fatal("validGrant rejected control with mic/gamepad")
+	}
+	if validGrant("view", message{Mode: "view", Microphone: true}) || validGrant("view", message{Mode: "view", Gamepad: true}) {
+		t.Fatal("validGrant allowed mic/gamepad in view mode")
+	}
+
+	a.endShare(aShare)
+	b.endShare(bShare)
+	waitBlind(t, a, "", "blind-share-ended")
+	waitBlind(t, b, "", "blind-share-ended")
 }

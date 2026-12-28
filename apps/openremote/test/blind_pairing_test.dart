@@ -948,14 +948,226 @@ void main() {
     expect(lan.pendingRevokeSave, isEmpty);
     lan.dispose();
   });
+
+  testWidgets('P0 #8 长期跨网关闭时 blind-shared 原子移交会话状态，切换长期开关不断开临时协助', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    try {
+      // 1. 被控端长期跨网关闭：确认 -> blind-shared -> prepare host/files -> 切换长期开关 -> 结束清理。
+      var lan = await start();
+      lan.visible = true;
+      final roles = <String>[];
+      var hostAssistDuringPrepare = false;
+      var hostSharedEndedCount = 0;
+      lan.prepareSharedHost = (peer) {
+        hostAssistDuringPrepare = lan.assistActive && lan.isSharedHost(peer);
+        roles.add('host');
+      };
+      lan.prepareSharedFiles = (peer) {
+        if (lan.assistActive && lan.isSharedHost(peer)) roles.add('files');
+      };
+      lan.sharedHostEnded = (_) => hostSharedEndedCount++;
+
+      expect(lan.blindEnabled, isFalse);
+      expect(lan.showBlindInvite(true, temporary: true), isTrue);
+      lan.receive({
+        'kind': 'blind-invite',
+        'origin': _origin,
+        'temporary': true,
+        'code': '001234567',
+      });
+      final hostConfirm = Completer<bool>();
+      lan.confirm = (_, _, _) => hostConfirm.future;
+      lan.receive({
+        ...confirmShare,
+        'incoming': true,
+        'permissions': const BlindSharePermissions(files: true).toJson(),
+      });
+      hostConfirm.complete(true);
+      await tester.pump();
+      lan.receive({
+        ...shared,
+        'incoming': true,
+        'origin': _origin,
+        'permissions': const BlindSharePermissions(files: true).toJson(),
+      });
+      expect(lan.blindInviting, isFalse);
+      expect(lan.blindEnabled, isFalse);
+      expect(lan.assistActive, isTrue);
+
+      lan.receive({'kind': 'prepare', 'temporary': true, 'role': 'host', 'id': _host.id});
+      lan.receive({'kind': 'prepare', 'temporary': true, 'role': 'files', 'id': _host.id});
+      expect(hostAssistDuringPrepare, isTrue);
+      expect(roles, ['host', 'files']);
+
+      // 会话期间切换长期跨网开关不得中止当前临时协助。
+      expect(await lan.setBlindEnabled(true), isTrue);
+      expect(lan.assistActive, isTrue);
+      expect(hostSharedEndedCount, 0);
+      expect(await lan.setBlindEnabled(false), isTrue);
+      expect(lan.assistActive, isTrue);
+      expect(hostSharedEndedCount, 0);
+
+      lan.receive({
+        'kind': 'blind-share-ended',
+        'incoming': true,
+        'id': _host.id,
+        'token': 'lan:once',
+      });
+      expect(hostSharedEndedCount, 1);
+      expect(lan.assistActive, isFalse);
+      expect(lan.blindEnabled, isFalse);
+      lan.dispose();
+
+      // 2. 主控端长期跨网关闭：确认 -> blind-shared 时 assistActive 仍为真，允许打开会话页。
+      lan = await start();
+      lan.visible = true;
+      var viewerAssistDuringCallback = false;
+      var viewerEndedCount = 0;
+      lan.shared = (peer, token) {
+        viewerAssistDuringCallback = lan.assistActive;
+      };
+      lan.sharedViewerEnded = (_, _) => viewerEndedCount++;
+
+      expect(lan.blindEnabled, isFalse);
+      expect(lan.pairBlind('001234567', temporary: true), isTrue);
+      final viewerConfirm = Completer<bool>();
+      lan.confirm = (_, _, _) => viewerConfirm.future;
+      lan.receive(confirmShare);
+      viewerConfirm.complete(true);
+      await tester.pump();
+      lan.receive({...shared, 'origin': _origin});
+      expect(lan.blindPairing, isFalse);
+      expect(lan.blindEnabled, isFalse);
+      expect(lan.assistActive, isTrue);
+      expect(viewerAssistDuringCallback, isTrue);
+
+      // 会话期间切换长期跨网开关不得关闭临时会话。
+      expect(await lan.setBlindEnabled(true), isTrue);
+      expect(lan.assistActive, isTrue);
+      expect(viewerEndedCount, 0);
+      expect(await lan.setBlindEnabled(false), isTrue);
+      expect(lan.assistActive, isTrue);
+      expect(viewerEndedCount, 0);
+
+      lan.releaseSharedViewer(_host.id, 'lan:once');
+      expect(lan.assistActive, isFalse);
+      expect(lan.blindEnabled, isFalse);
+      lan.dispose();
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+    }
+  });
+
+  testWidgets('P0 #9 revoked-done 与 pairs 保存失败的两种先后顺序均不丢墓碑且可恢复', (tester) async {
+    // 顺序 1：pairs 写入失败、revoked 写入成功，随后收到 revoked-done。
+    final prefs1 = _FailingPrefs();
+    bridge = _Bridge();
+    var lan = LanDirectory(() {}, startBridge: (_, _) async => bridge);
+    await lan.start(prefs1, LocalDevice(id: 'd' * 32, name: 'Me', platform: 'windows'));
+    lan.origin = 'http://127.0.0.1:4567';
+    paired(lan);
+    await tester.pump();
+
+    prefs1.failKeys.add('lan.pairs.v1');
+    final r1 = await lan.forget(_host.id);
+    expect(r1.localSaved, isFalse);
+    expect(r1.revokeSaved, isTrue);
+    expect(lan.pendingUnpairSave.containsKey(_host.id), isTrue);
+
+    lan.receive({'kind': 'revoked-done', 'id': _host.id, 'pin': _host.pin});
+    await tester.pump();
+    lan.dispose();
+
+    // 重启（存储仍未修复）：旧配对不得恢复，也不得重发远端撤销。
+    bridge = _Bridge();
+    lan = LanDirectory(() {}, startBridge: (_, _) async => bridge);
+    await lan.start(prefs1, LocalDevice(id: 'd' * 32, name: 'Me', platform: 'windows'));
+    expect(lan.paired, isEmpty);
+    expect(bridge.commands.single['peers'], isEmpty);
+    expect(bridge.commands.single.containsKey('revoked'), isFalse);
+    lan.dispose();
+
+    // 存储恢复后重启：启动修复 lan.pairs.v1 并清理已投递墓碑。
+    prefs1.failKeys.clear();
+    bridge = _Bridge();
+    lan = LanDirectory(() {}, startBridge: (_, _) async => bridge);
+    await lan.start(prefs1, LocalDevice(id: 'd' * 32, name: 'Me', platform: 'windows'));
+    expect(lan.paired, isEmpty);
+    expect(prefs1.getStringList('lan.pairs.v1'), isEmpty);
+    expect(prefs1.getStringList('lan.revoked.v1'), isEmpty);
+    lan.dispose();
+
+    // 顺序 2a：revoked-done 早于 pairs 保存结果到达，且 pairs 保存最终失败。
+    final prefs2 = _FailingPrefs();
+    bridge = _Bridge();
+    lan = LanDirectory(() {}, startBridge: (_, _) async => bridge);
+    await lan.start(prefs2, LocalDevice(id: 'd' * 32, name: 'Me', platform: 'windows'));
+    lan.origin = 'http://127.0.0.1:4567';
+    paired(lan);
+    await tester.pump();
+
+    final gateFail = Completer<bool>();
+    prefs2.pendingSave['lan.pairs.v1'] = gateFail;
+    final futFail = lan.forget(_host.id);
+    // 在 _save() 尚未完成时提前收到 revoked-done。
+    lan.receive({'kind': 'revoked-done', 'id': _host.id, 'pin': _host.pin});
+    gateFail.complete(false);
+    final resFail = await futFail;
+    expect(resFail.localSaved, isFalse);
+    expect(resFail.revokeSaved, isTrue);
+    expect(lan.pendingUnpairSave.containsKey(_host.id), isTrue);
+    lan.dispose();
+
+    // 重启验证仍不恢复旧配对；随后再次重启在正常存储下完成修复。
+    bridge = _Bridge();
+    lan = LanDirectory(() {}, startBridge: (_, _) async => bridge);
+    await lan.start(prefs2, LocalDevice(id: 'd' * 32, name: 'Me', platform: 'windows'));
+    expect(lan.paired, isEmpty);
+    expect(prefs2.getStringList('lan.pairs.v1'), isEmpty);
+    expect(prefs2.getStringList('lan.revoked.v1'), isEmpty);
+
+    // 顺序 2b：revoked-done 早于 pairs 保存结果到达，且 pairs 保存最终成功。
+    paired(lan);
+    await tester.pump();
+    final gateOk = Completer<bool>();
+    prefs2.pendingSave['lan.pairs.v1'] = gateOk;
+    final futOk = lan.forget(_host.id);
+    lan.receive({'kind': 'revoked-done', 'id': _host.id, 'pin': _host.pin});
+    gateOk.complete(true);
+    final resOk = await futOk;
+    expect(resOk.localSaved, isTrue);
+    expect(resOk.revokeSaved, isTrue);
+    expect(prefs2.getStringList('lan.pairs.v1'), isEmpty);
+    expect(prefs2.getStringList('lan.revoked.v1'), isEmpty);
+    expect(lan.pendingUnpairSave, isEmpty);
+    expect(lan.pendingRevokeSave, isEmpty);
+
+    // 后续重新配对（更大 seq）在重启后正常恢复。
+    paired(lan);
+    await tester.pump();
+    lan.dispose();
+    bridge = _Bridge();
+    lan = LanDirectory(() {}, startBridge: (_, _) async => bridge);
+    await lan.start(prefs2, LocalDevice(id: 'd' * 32, name: 'Me', platform: 'windows'));
+    expect(lan.paired.containsKey(_host.id), isTrue);
+    lan.dispose();
+  });
 }
 
 class _FailingPrefs implements SharedPreferences {
   final _data = <String, Object>{};
   final failKeys = <String>{};
+  final pendingSave = <String, Completer<bool>>{};
 
   @override
   Future<bool> setStringList(String key, List<String> value) async {
+    final gate = pendingSave.remove(key);
+    if (gate != null) {
+      final ok = await gate.future;
+      if (!ok) return false;
+      _data[key] = List<String>.from(value);
+      return true;
+    }
     if (failKeys.contains(key)) return false;
     _data[key] = List<String>.from(value);
     return true;

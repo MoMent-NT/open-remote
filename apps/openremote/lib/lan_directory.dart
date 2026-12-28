@@ -452,13 +452,9 @@ class LanDirectory with WidgetsBindingObserver {
         continue;
       }
       if (r.seq != null && (p._seq == null || r.seq! >= p._seq!)) {
-        // 撤销操作晚于配对记录，禁止恢复旧配对。
+        // 撤销操作晚于配对记录，禁止恢复旧配对；在 pairs 写入成功前保留墓碑。
         repairedPairs = true;
-        if (!r.at.isBefore(cutoff)) {
-          _revoked[id] = r;
-        } else {
-          prunedRevoked = true;
-        }
+        _revoked[id] = r;
       } else if (p._seq != null && (r.seq == null || p._seq! > r.seq!)) {
         // 重新配对晚于旧撤销记录，保留新配对。
         paired[id] = p;
@@ -467,11 +463,7 @@ class LanDirectory with WidgetsBindingObserver {
         // 旧版双无序号冲突记录：暂停自动信任，交由用户重新确认。
         repairedPairs = true;
         conflictedPairs[id] = p;
-        if (!r.at.isBefore(cutoff)) {
-          _revoked[id] = r;
-        } else {
-          prunedRevoked = true;
-        }
+        _revoked[id] = r;
         if (p.desktop && p.known.isNotEmpty) {
           recent
             ..removeWhere((x) => x.id == id)
@@ -482,14 +474,41 @@ class LanDirectory with WidgetsBindingObserver {
     }
     for (final entry in rawRevoked.entries) {
       if (rawPairs.containsKey(entry.key)) continue;
-      if (entry.value.at.isBefore(cutoff)) {
+      final r = entry.value;
+      if (r.delivered || r.at.isBefore(cutoff)) {
         prunedRevoked = true;
         continue;
       }
-      _revoked[entry.key] = entry.value;
+      if (!r.localSaved) {
+        _revoked[entry.key] = r.copyWith(localSaved: true);
+        prunedRevoked = true;
+      } else {
+        _revoked[entry.key] = r;
+      }
     }
-    if (repairedPairs) unawaited(_save());
-    if (prunedRevoked) unawaited(_saveRevoked());
+    if (repairedPairs) {
+      final savedPairs = await _save();
+      if (savedPairs) {
+        final toDrop = <String>[];
+        final toUpgrade = <String, _RevokedPeer>{};
+        for (final entry in _revoked.entries) {
+          final r = entry.value;
+          if (r.delivered || r.at.isBefore(cutoff)) {
+            toDrop.add(entry.key);
+          } else if (!r.localSaved) {
+            toUpgrade[entry.key] = r.copyWith(localSaved: true);
+          }
+        }
+        if (toDrop.isNotEmpty || toUpgrade.isNotEmpty) {
+          for (final k in toDrop) {
+            _revoked.remove(k);
+          }
+          _revoked.addAll(toUpgrade);
+          prunedRevoked = true;
+        }
+      }
+    }
+    if (prunedRevoked) await _saveRevoked();
     if (conflictedPairs.isNotEmpty) {
       unawaited(_saveRecent());
       pairConflictsDetected?.call(conflictedPairs.values.toList());
@@ -572,6 +591,10 @@ class LanDirectory with WidgetsBindingObserver {
         onDone: end,
         cancelOnError: true,
       );
+      final pendingRemote = [
+        for (final r in _revoked.values)
+          if (!r.delivered) r.toBridge(),
+      ];
       bridge.send({
         'kind': 'init',
         'device': {
@@ -589,8 +612,7 @@ class LanDirectory with WidgetsBindingObserver {
           for (final p in paired.values) p.id: ?p._blindRoom,
         },
         'peers': [for (final p in paired.values) p.identity],
-        if (_revoked.isNotEmpty)
-          'revoked': [for (final r in _revoked.values) r.toBridge()],
+        if (pendingRemote.isNotEmpty) 'revoked': pendingRemote,
       });
     } on LanIdentityUnavailable {
       // A rejected system prompt must not be reopened by the retry timer.
@@ -926,19 +948,25 @@ class LanDirectory with WidgetsBindingObserver {
         }
         final incoming = blindInviting;
         final perms = BlindSharePermissions.fromJson(e['permissions']);
-        _endBlindPairing();
+        final eventOrigin = e['origin'] is String && (e['origin'] as String).isNotEmpty
+            ? e['origin'] as String
+            : _assistOrigin;
+        _endBlindPairing(clearAssist: false);
         shareCount++;
         if (incoming) {
-          _clearSharedHost();
+          _clearSharedHost(clearAssist: false);
           approved.token = token;
           _activeHostPerms = perms;
           _pendingHost = approved;
+          if (eventOrigin.isNotEmpty) _assistOrigin = eventOrigin;
           _hostExpiry = Timer(const Duration(minutes: 1), _clearSharedHost);
         } else {
           _activeViewerPerms = perms;
           _sharedViewer = (id: approved.id, token: token);
+          if (eventOrigin.isNotEmpty) _assistOrigin = eventOrigin;
           shared?.call(peer, token);
         }
+        _maybeClearAssistOrigin();
       case 'blind-share-ended':
         if (e['incoming'] == true) {
           final host = _activeHost ?? _pendingHost;
@@ -997,8 +1025,12 @@ class LanDirectory with WidgetsBindingObserver {
         if (id == null) return;
         final cur = _revoked[id];
         if (cur == null || (e['pin'] != null && cur.pin != e['pin'])) return;
-        _revoked.remove(id);
-        pendingRevokeSave.remove(id);
+        if (cur.localSaved && !pendingUnpairSave.containsKey(id)) {
+          _revoked.remove(id);
+          pendingRevokeSave.remove(id);
+        } else {
+          _revoked[id] = cur.copyWith(delivered: true);
+        }
         unawaited(_saveRevoked());
         return;
       case 'failed':
@@ -1101,7 +1133,7 @@ class LanDirectory with WidgetsBindingObserver {
       _savingBlind = false;
     }
     if (_closed) return false;
-    _resetBlind();
+    _resetLongTermBlind();
     _blindOrigin = enable ? builtinBlindOrigin() : '';
     _bridge?.send({'kind': 'blind-config', 'blindOrigin': _blindOrigin});
     changed();
@@ -1156,14 +1188,21 @@ class LanDirectory with WidgetsBindingObserver {
     }
   }
 
-  void _clearSharedHost() {
+  void _clearSharedHost({bool clearAssist = true}) {
     _hostExpiry?.cancel();
     _hostExpiry = null;
     _pendingHost = null;
     final active = _activeHost;
     _activeHost = null;
-    _maybeClearAssistOrigin();
+    if (clearAssist) _maybeClearAssistOrigin();
     if (active != null) sharedHostEnded?.call(active);
+  }
+
+  void _resetLongTermBlind() {
+    if (!_temporary) _endBlindPairing(clearAssist: false);
+    for (final peer in paired.values) {
+      peer._blindUsage = null;
+    }
   }
 
   void _resetBlind() {
@@ -1178,14 +1217,14 @@ class LanDirectory with WidgetsBindingObserver {
     }
   }
 
-  void _cancelBlindInvite() {
+  void _cancelBlindInvite({bool clearAssist = true}) {
     if (_blindExpiry == null) return;
     _clearConfirmation();
     _blindExpiry?.cancel();
     _blindExpiry = null;
     _blindInvite = null;
     _bridge?.send({'kind': 'blind-invite', 'allow': false, 'temporary': _temporary});
-    _maybeClearAssistOrigin();
+    if (clearAssist) _maybeClearAssistOrigin();
   }
 
   void _clearConfirmation() {
@@ -1197,12 +1236,12 @@ class LanDirectory with WidgetsBindingObserver {
     _confirmedShare = null;
   }
 
-  void _endBlindPairing() {
+  void _endBlindPairing({bool clearAssist = true}) {
     if (blindPairing) _clearConfirmation();
-    _cancelBlindInvite();
+    _cancelBlindInvite(clearAssist: clearAssist);
     if (blindPairing) pairing = null;
     blindError = null;
-    _maybeClearAssistOrigin();
+    if (clearAssist) _maybeClearAssistOrigin();
   }
 
   void _blindFailed(String reason) {
@@ -1290,11 +1329,18 @@ class LanDirectory with WidgetsBindingObserver {
         room: p._blindRoom ?? '',
         at: DateTime.now(),
         seq: ++_opSeq,
+        localSaved: false,
+        delivered: false,
       );
       _revoked.remove(id);
       _revoked[id] = rev;
       while (_revoked.length > _maxRevoked) {
-        _revoked.remove(_revoked.keys.first);
+        final evictKey = _revoked.entries
+            .where((e) => e.value.localSaved)
+            .map((e) => e.key)
+            .firstOrNull;
+        if (evictKey == null) break;
+        _revoked.remove(evictKey);
       }
       _bridge?.send({
         'kind': 'forget',
@@ -1309,6 +1355,9 @@ class LanDirectory with WidgetsBindingObserver {
       return UnpairResult(localSaved: localSaved, revokeSaved: revokeSaved);
     }
     final localSaved = await _save();
+    if (paired.containsKey(id)) {
+      return UnpairResult(localSaved: localSaved, revokeSaved: true);
+    }
     if (!localSaved) {
       if (p != null) pendingUnpairSave[id] = p;
       final revokeSaved = await _saveRevoked();
@@ -1319,6 +1368,14 @@ class LanDirectory with WidgetsBindingObserver {
       return UnpairResult(localSaved: false, revokeSaved: revokeSaved);
     }
     pendingUnpairSave.remove(id);
+    final cur = _revoked[id];
+    if (cur != null) {
+      if (cur.delivered) {
+        _revoked.remove(id);
+      } else if (!cur.localSaved) {
+        _revoked[id] = cur.copyWith(localSaved: true);
+      }
+    }
     final revokeSaved = await _saveRevoked();
     if (!revokeSaved && _revoked[id] != null) {
       pendingRevokeSave[id] = _revoked[id]!;
@@ -1757,11 +1814,26 @@ class _RevokedPeer {
     required this.room,
     required this.at,
     this.seq,
+    this.localSaved = true,
+    this.delivered = false,
   });
 
   final String id, pin, platform, room;
   final DateTime at;
   final int? seq;
+  final bool localSaved;
+  final bool delivered;
+
+  _RevokedPeer copyWith({bool? localSaved, bool? delivered}) => _RevokedPeer(
+    id: id,
+    pin: pin,
+    platform: platform,
+    room: room,
+    at: at,
+    seq: seq,
+    localSaved: localSaved ?? this.localSaved,
+    delivered: delivered ?? this.delivered,
+  );
 
   static final _idPattern = RegExp(r'^[a-f0-9]{32}$');
   static final _keyPattern = RegExp(r'^[a-f0-9]{64}$');
@@ -1777,6 +1849,8 @@ class _RevokedPeer {
     ...toBridge(),
     'at': at.millisecondsSinceEpoch,
     'seq': ?seq,
+    if (!localSaved) 'localSaved': false,
+    if (delivered) 'delivered': true,
   };
 
   static _RevokedPeer? restore(String raw) {
@@ -1788,6 +1862,10 @@ class _RevokedPeer {
       final room = data['blindRoom'] as String? ?? '';
       final at = data['at'];
       final seq = data['seq'] is int ? data['seq'] as int : null;
+      final localSaved = data['localSaved'] is bool
+          ? data['localSaved'] as bool
+          : true;
+      final delivered = data['delivered'] == true;
       if (id is! String ||
           !_idPattern.hasMatch(id) ||
           pin is! String ||
@@ -1803,6 +1881,8 @@ class _RevokedPeer {
         room: room,
         at: DateTime.fromMillisecondsSinceEpoch(at),
         seq: seq,
+        localSaved: localSaved,
+        delivered: delivered,
       );
     } catch (_) {
       return null;

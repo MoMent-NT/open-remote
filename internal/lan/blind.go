@@ -44,13 +44,16 @@ type blindState struct {
 	site          *blindsignal.Site
 	ctx           context.Context
 	cancel        context.CancelFunc
-	assistOrigin  string
-	assistSite    *blindsignal.Site
-	assistCtx     context.Context
-	assistCancel  context.CancelFunc
-	assistInvite  *blindInvitationState
-	assistPending int
-	links         map[string]*blindLink
+	assistOrigin     string
+	assistSite       *blindsignal.Site
+	assistCtx        context.Context
+	assistCancel     context.CancelFunc
+	assistInvite     *blindInvitationState
+	assistPending    int
+	assistInviteSeq  uint64
+	assistInitCancel context.CancelFunc
+	newAssistSite    func(origin string) (*blindsignal.Site, error)
+	links            map[string]*blindLink
 	invite        *blindInvitationState
 	share         *oneTimeShare
 	sharePerms    SharePermissions
@@ -229,21 +232,13 @@ func (n *node) configureBlind(origin string) {
 	if b.cancel != nil {
 		b.cancel()
 	}
-	if b.assistInvite != nil {
-		b.assistInvite.cancel()
-	}
-	if b.assistCancel != nil {
-		b.assistCancel()
-	}
 	for _, l := range b.links {
 		l.stop()
 	}
 	for _, r := range n.revoked {
 		r.active = false
 	}
-	b.share = nil
 	b.site, b.ctx, b.cancel, b.invite, b.origin = nil, nil, nil, nil, origin
-	b.assistSite, b.assistCtx, b.assistCancel, b.assistInvite, b.assistOrigin, b.assistPending = nil, nil, nil, nil, "", 0
 	n.mu.Unlock()
 	if origin == "" {
 		return
@@ -254,7 +249,10 @@ func (n *node) configureBlind(origin string) {
 	}
 }
 
-func (n *node) ensureAssistSite(origin string) (*blindsignal.Site, context.Context, error) {
+func (n *node) ensureAssistSite(reqCtx context.Context, origin string) (*blindsignal.Site, context.Context, error) {
+	if reqCtx.Err() != nil {
+		return nil, nil, context.Canceled
+	}
 	n.mu.Lock()
 	b := &n.blind
 	if origin == "" {
@@ -271,6 +269,7 @@ func (n *node) ensureAssistSite(origin string) (*blindsignal.Site, context.Conte
 	}
 	reuse := b.site
 	reuseMatches := reuse != nil && b.origin == origin
+	newSiteFn := b.newAssistSite
 	if b.assistCancel != nil {
 		b.assistCancel()
 	}
@@ -282,17 +281,17 @@ func (n *node) ensureAssistSite(origin string) (*blindsignal.Site, context.Conte
 		return reuse, ctx, nil
 	}
 	n.mu.Unlock()
-	clients, err := sig.Clients()
-	if err != nil {
-		n.mu.Lock()
-		if b.assistCtx == ctx {
-			cancel()
-			b.assistCtx, b.assistCancel, b.assistSite, b.assistOrigin = nil, nil, nil, ""
+	var site *blindsignal.Site
+	var err error
+	if newSiteFn != nil {
+		site, err = newSiteFn(origin)
+	} else {
+		var clients []*http.Client
+		clients, err = sig.Clients()
+		if err == nil {
+			site, err = blindsignal.NewSite(origin, clients...)
 		}
-		n.mu.Unlock()
-		return nil, nil, err
 	}
-	site, err := blindsignal.NewSite(origin, clients...)
 	if err != nil {
 		n.mu.Lock()
 		if b.assistCtx == ctx {
@@ -303,7 +302,7 @@ func (n *node) ensureAssistSite(origin string) (*blindsignal.Site, context.Conte
 		return nil, nil, err
 	}
 	n.mu.Lock()
-	if b.assistCtx != ctx {
+	if reqCtx.Err() != nil || b.assistCtx != ctx {
 		n.mu.Unlock()
 		return nil, nil, context.Canceled
 	}
@@ -594,9 +593,15 @@ func (n *node) showBlindCode(allow, temporary bool, originOverride ...string) {
 func (n *node) showAssistCode(allow bool, originOverride ...string) {
 	n.mu.Lock()
 	b := &n.blind
+	b.assistInviteSeq++
+	seq := b.assistInviteSeq
 	if b.assistInvite != nil {
 		b.assistInvite.cancel()
 		b.assistInvite = nil
+	}
+	if b.assistInitCancel != nil {
+		b.assistInitCancel()
+		b.assistInitCancel = nil
 	}
 	if !allow || !n.visible || !b.host {
 		n.cleanupAssistLocked()
@@ -614,16 +619,25 @@ func (n *node) showAssistCode(allow bool, originOverride ...string) {
 		n.mu.Unlock()
 		return
 	}
+	initCtx, initCancel := context.WithCancel(n.ctx)
+	b.assistInitCancel = initCancel
 	b.assistPending++
 	n.mu.Unlock()
 	go func() {
-		site, baseCtx, err := n.ensureAssistSite(origin)
+		site, baseCtx, err := n.ensureAssistSite(initCtx, origin)
 		n.mu.Lock()
-		b.assistPending--
-		if err != nil || !n.visible || !b.host || b.assistSite != site || baseCtx.Err() != nil {
+		if b.assistPending > 0 {
+			b.assistPending--
+		}
+		stillCurrent := b.assistInviteSeq == seq
+		if stillCurrent {
+			b.assistInitCancel = nil
+		}
+		if err != nil || !stillCurrent || initCtx.Err() != nil || !n.visible || !b.host || b.assistSite != site || baseCtx.Err() != nil {
 			n.cleanupAssistLocked()
 			n.mu.Unlock()
-			if err != nil && !errors.Is(err, context.Canceled) {
+			initCancel()
+			if err != nil && !errors.Is(err, context.Canceled) && stillCurrent {
 				n.blindError(origin, "unavailable")
 			}
 			return
@@ -636,6 +650,7 @@ func (n *node) showAssistCode(allow bool, originOverride ...string) {
 		inv := &blindInvitationState{ctx: ctx, cancel: cancel, ticket: newBlindKey()}
 		b.assistInvite = inv
 		n.mu.Unlock()
+		initCancel()
 		n.runBlindInvite(inv, site, ctx, cancel, inv.ticket, ttl, true)
 	}()
 }
@@ -779,7 +794,7 @@ func (n *node) blindPair(cmd command) {
 				n.cleanupAssistLocked()
 				n.mu.Unlock()
 			}()
-			site, ctx, err := n.ensureAssistSite(origin)
+			site, ctx, err := n.ensureAssistSite(n.ctx, origin)
 			if err != nil {
 				if !errors.Is(err, context.Canceled) {
 					n.blindError(origin, "unavailable")

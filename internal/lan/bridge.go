@@ -180,16 +180,26 @@ func validGrant(mode string, m message) bool {
 	case proto.ModeControl:
 		return true
 	case proto.ModeView:
-		return !m.Clipboard
+		return !m.Clipboard && !m.Microphone && !m.Gamepad
 	case proto.ModeTerminal:
-		return !m.Files && !m.Audio && !m.Clipboard
+		return !m.Files && !m.Audio && !m.Clipboard && !m.Microphone && !m.Gamepad
 	case proto.ModeFiles:
-		return m.Files && !m.Audio && !m.Clipboard
+		return m.Files && !m.Audio && !m.Clipboard && !m.Microphone && !m.Gamepad
 	}
 	return false
 }
 func accept(m message, profile string) message {
-	return message{Kind: "accepted", Mode: m.Mode, Profile: profile, Audio: m.Audio, Clipboard: m.Clipboard, Files: m.Files, LAN: true}
+	return message{
+		Kind:       "accepted",
+		Mode:       m.Mode,
+		Profile:    profile,
+		Audio:      m.Audio,
+		Clipboard:  m.Clipboard,
+		Files:      m.Files,
+		Microphone: m.Microphone,
+		Gamepad:    m.Gamepad,
+		LAN:        true,
+	}
 }
 func (n *node) outgoing(ctx context.Context, w *worker, p identity) error {
 	join, ok := w.next(ctx, "join", 8*time.Second)

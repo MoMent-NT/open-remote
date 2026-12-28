@@ -1253,10 +1253,8 @@ class RemoteScreenState extends State<RemoteScreen>
             if (_clipboardAllowed) s.blindPermClipboard,
             if (_audioAllowed) s.blindPermAudio,
             if (widget.target.allowFiles) s.blindPermFiles,
-            if (widget.target.sharePermissions?.microphone == true)
-              s.blindPermMicrophone,
-            if (widget.target.sharePermissions?.gamepad == true)
-              s.blindPermGamepad,
+            if (e['microphone'] == true) s.blindPermMicrophone,
+            if (e['gamepad'] == true) s.blindPermGamepad,
           ];
           showSessionHint(
             context,

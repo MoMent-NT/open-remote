@@ -4,6 +4,7 @@
 // Third-party materials retain their own licenses. See THIRD_PARTY.md.
 
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart'
     show TargetPlatform, debugDefaultTargetPlatformOverride;
@@ -276,5 +277,23 @@ void main() {
     expect(state.lan.blindInviting, isFalse);
     expect(state.lan.blindEnabled, isTrue);
     expect(prefs.getBool('lan.blindEnabled.v1'), isTrue);
+  });
+
+  test('P0 #7 negotiated accepted event controls mic/gamepad toast labels', () {
+    // Source-level contract guard: both desktop and mobile session views must
+    // inspect the negotiated accepted event fields (e['microphone'], e['gamepad']),
+    // never assuming unconfirmed host selection from sharePermissions.
+    final remoteScreen =
+        File('lib/pages/remote_screen.dart').readAsStringSync();
+    final phoneViewer =
+        File('lib/pages/phone_session_viewer.dart').readAsStringSync();
+    expect(remoteScreen, contains("e['microphone'] == true"));
+    expect(remoteScreen, contains("e['gamepad'] == true"));
+    expect(remoteScreen, isNot(contains('sharePermissions?.microphone == true')));
+    expect(remoteScreen, isNot(contains('sharePermissions?.gamepad == true')));
+    expect(phoneViewer, contains("e['microphone'] == true"));
+    expect(phoneViewer, contains("e['gamepad'] == true"));
+    expect(phoneViewer, isNot(contains('sharePermissions?.microphone == true')));
+    expect(phoneViewer, isNot(contains('sharePermissions?.gamepad == true')));
   });
 }

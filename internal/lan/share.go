@@ -50,7 +50,7 @@ func (n *node) startShareLocked(w *wire, p identity, ticket string, incoming boo
 		n.mu.Unlock()
 		return errDenied
 	}
-	parent := b.ctx
+	parent := n.ctx
 	if b.assistSite != nil && w.site == b.assistSite && b.assistCtx != nil {
 		parent = b.assistCtx
 	}
@@ -167,9 +167,13 @@ func (n *node) outgoingShare(ctx context.Context, w *worker, s *oneTimeShare, is
 func shareGrant(m message, p SharePermissions) bool {
 	switch m.Mode {
 	case proto.ModeControl:
-		return !m.Files && (!m.Audio || p.Audio) && (!m.Clipboard || p.Clipboard)
+		return !m.Files &&
+			(!m.Audio || p.Audio) &&
+			(!m.Clipboard || p.Clipboard) &&
+			(!m.Microphone || p.Microphone) &&
+			(!m.Gamepad || p.Gamepad)
 	case proto.ModeFiles:
-		return p.Files && m.Files && !m.Audio && !m.Clipboard
+		return p.Files && m.Files && !m.Audio && !m.Clipboard && !m.Microphone && !m.Gamepad
 	default:
 		return false
 	}

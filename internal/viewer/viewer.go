@@ -165,6 +165,8 @@ type Event struct {
 	High             uint8                    `json:"high,omitempty"`
 	Files            bool                     `json:"files,omitempty"`
 	Clipboard        bool                     `json:"clipboard,omitempty"`
+	Microphone       bool                     `json:"microphone,omitempty"`
+	Gamepad          bool                     `json:"gamepad,omitempty"`
 	Progress         *float64                 `json:"progress,omitempty"`
 	Name             string                   `json:"name,omitempty"`
 	Error            string                   `json:"error,omitempty"`
@@ -540,14 +542,14 @@ func runWithCodecs(ctx context.Context, origin string, includeLoopback bool, cod
 	if loopbackOnly && !sigproto.OnlyLoopbackTURN(accepted.ICEServers) {
 		return fmt.Errorf("本地查看器仅允许回环中继")
 	}
-	if (display && (accepted.Mode != sigproto.ModeDisplay || accepted.Audio || accepted.Clipboard || accepted.Files)) ||
+	if (display && (accepted.Mode != sigproto.ModeDisplay || accepted.Audio || accepted.Clipboard || accepted.Files || accepted.Microphone || accepted.Gamepad)) ||
 		(!display && accepted.Mode != sigproto.ModeView && (accepted.Mode != sigproto.ModeControl || join.Mode != sigproto.ModeControl)) {
 		return fmt.Errorf("返回的控制权限无效")
 	}
 	accepted.Trickle = accepted.Trickle && mobileAccount && accepted.ICERestart
 	accepted.Handoff = resumeHandoff && accepted.ICERestart && accepted.Handoff && accepted.ResumeID != ""
 	startupStage("accepted")
-	out.event(Event{Kind: "accepted", State: "negotiating", Mode: accepted.Mode, Profile: accepted.Profile, Audio: accepted.Audio, Files: accepted.Files, Clipboard: accepted.Clipboard})
+	out.event(Event{Kind: "accepted", State: "negotiating", Mode: accepted.Mode, Profile: accepted.Profile, Audio: accepted.Audio, Files: accepted.Files, Clipboard: accepted.Clipboard, Microphone: accepted.Microphone, Gamepad: accepted.Gamepad})
 	s := &viewerSession{
 		origin:              origin,
 		multiScreen:         multiScreenViewer{enabled: join.MultiScreen && !loopbackOnly && (accepted.Mode == sigproto.ModeControl || accepted.Mode == sigproto.ModeView)},

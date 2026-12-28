@@ -502,10 +502,8 @@ extension _SessionViewer on _PhoneSessionPageState {
             if (_clipboardAllowed) s.blindPermClipboard,
             if (_audioAllowed) s.blindPermAudio,
             if (_remote?.allowFiles == true) s.blindPermFiles,
-            if (_remote?.sharePermissions?.microphone == true)
-              s.blindPermMicrophone,
-            if (_remote?.sharePermissions?.gamepad == true)
-              s.blindPermGamepad,
+            if (e['microphone'] == true) s.blindPermMicrophone,
+            if (e['gamepad'] == true) s.blindPermGamepad,
           ];
           _showHint(
             allowed.isEmpty
