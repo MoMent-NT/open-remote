@@ -29,7 +29,7 @@
 
 ![The device page on a computer, with the same devices listed on a phone](assets/screenshots/en/hero.webp)
 
-OpenRemote is an open-source remote desktop for macOS, Windows, Linux, Android, iOS and the web. Devices on the same local or overlay network can pair and connect directly without an account; to reach computers across networks, host your own signaling and relay server.
+OpenRemote is an open-source remote desktop, currently providing Windows and Android builds. Devices on the same local or overlay network can pair and connect directly without an account; to reach computers across networks, host your own signaling and relay server.
 
 > [!NOTE]
 > This repository is a modified fork of [pepedd864/open-remote](https://github.com/pepedd864/open-remote) (`Copyright (c) 2026 pepedd864`, GPL-3.0-only; see [NOTICE](NOTICE)). Last modified: `2026-12-29`. Current release: **`MF0.1.0-B`**.
@@ -158,18 +158,12 @@ Available features depend on both platforms and hardware. See [Platform support]
 
 | Platform | OS version | Architecture | Viewer | Host | Package |
 | --- | --- | --- | :---: | :---: | --- |
-| macOS | macOS 12 or later | Apple Silicon (`arm64`) | ✅ | ✅ | `.dmg` / `.zip` / Homebrew |
-| Windows | Windows 10 / 11 (64-bit) | `x64` (`x86_64`) | ✅ | ✅ | Installer `.exe` / portable `.zip` |
-| Linux | Ubuntu 24.04+ / Debian-based | `x64` (`amd64`) | ✅ | ✅ X11 only | `.deb` |
-| Android | Android 7.0 (API 24) or later | `arm64-v8a` | ✅ | — | `.apk` |
-| iOS / iPadOS | iOS / iPadOS 15 or later | `arm64` | ✅ | — | Unsigned `.ipa` (self-sign) |
-| Web | Modern browsers with WebRTC | Cross-platform | ✅ | — | Served by your own server |
-| Self-hosted server | Linux (Docker or binary) | `amd64` / `arm64` | — | — | Docker image / `.tar.gz` |
+| Windows | Windows 10 / 11 (64-bit) | `x64` (`x86_64`) | ✅ | ✅ | Portable `.zip` |
+| Android | Android 7.0 (API 24) or later | `arm64-v8a` | ✅ | — | `.apk` (debug-signed) |
 
-- **OS feature thresholds**: macOS system audio, launch at login and unattended LAN access require macOS 13+; HDR10 requires hardware and OS support on both sides (macOS 15+ / Windows 10+ / Android 14+ / iOS 17+).
+- **OS feature thresholds**: HDR10 requires hardware and OS support on both sides (Windows 10+ / Android 14+).
 - **Controller and multi-touch scope**: game controllers and native 10-finger multi-touch currently target Windows hosts (from mobile controllers, plus Windows touchscreens for multi-touch).
-- **Linux status**: Linux is the newest desktop platform; hosting supports X11 only (no Wayland yet) and has less test coverage than macOS and Windows.
-- **Architectures without official builds**: Intel Mac (`x86_64`), Windows `arm64` and 32-bit Android packages are not published officially (see the [Platform Build Guide](docs/BUILD.md) to build from source).
+- **Other platforms and architectures**: only Windows `x64` and Android `arm64-v8a` packages are published in the current release; see the [Platform Build Guide](docs/BUILD.md) to build for other platforms or architectures.
 
 ## Getting started
 

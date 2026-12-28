@@ -29,7 +29,7 @@
 
 ![电脑上的设备页，手机上显示同一批设备](assets/screenshots/zh/hero.webp)
 
-OpenRemote 是一款开源远程桌面软件，覆盖 macOS、Windows、Linux、Android、iOS 和网页。同一局域网或组网内的设备无需账号即可直接配对连接；跨网络访问可自建信令与中继服务器。
+OpenRemote 是一款开源远程桌面软件，当前版本提供 Windows 和 Android 客户端。同一局域网或组网内的设备无需账号即可直接配对连接；跨网络访问可自建信令与中继服务器。
 
 > [!NOTE]
 > 本仓库基于上游 [pepedd864/open-remote](https://github.com/pepedd864/open-remote)（`Copyright (c) 2026 pepedd864`，GPL-3.0-only，见 [NOTICE](NOTICE)）修改并维护，修改日期 `2026-12-29`，当前发布版本 **`MF0.1.0-B`**。
@@ -145,18 +145,12 @@ OpenRemote 是一款开源远程桌面软件，覆盖 macOS、Windows、Linux、
 
 | 平台 | 系统版本 | 架构 | 主控 | 被控 | 安装包 |
 | --- | --- | --- | :---: | :---: | --- |
-| macOS | macOS 12 及以上 | Apple Silicon（`arm64`） | ✅ | ✅ | `.dmg` / `.zip` / Homebrew |
-| Windows | Windows 10 / 11（64 位） | `x64`（`x86_64`） | ✅ | ✅ | 安装程序 `.exe` / 免安装 `.zip` |
-| Linux | Ubuntu 24.04+ 等 Debian 系 | `x64`（`amd64`） | ✅ | ✅ 仅 X11 | `.deb` |
-| Android | Android 7.0（API 24）及以上 | `arm64-v8a` | ✅ | — | `.apk` |
-| iOS / iPadOS | iOS / iPadOS 15 及以上 | `arm64` | ✅ | — | 未签名 `.ipa`（需自签） |
-| 网页 | 支持 WebRTC 的现代浏览器 | 跨平台 | ✅ | — | 由自建服务器提供 |
-| 自建服务端 | Linux（Docker 或独立二进制） | `amd64` / `arm64` | — | — | Docker 镜像 / `.tar.gz` |
+| Windows | Windows 10 / 11（64 位） | `x64`（`x86_64`） | ✅ | ✅ | 免安装 `.zip` |
+| Android | Android 7.0（API 24）及以上 | `arm64-v8a` | ✅ | — | `.apk`（debug 签名） |
 
-- **系统版本与功能边界**：macOS 系统声音、开机自启动与局域网无人值守需 macOS 13+；HDR10 需两端硬件与系统支持（macOS 15+ / Windows 10+ / Android 14+ / iOS 17+）。
+- **系统版本与功能边界**：HDR10 需两端硬件与系统支持（Windows 10+ / Android 14+）。
 - **外设与触控范围**：游戏手柄与原生十指触控目前仅支持控制 Windows 被控端（主控端为移动端，十指触控亦支持 Windows 触屏）。
-- **Linux 说明**：Linux 是最新加入的桌面平台，被控端仅支持 X11（暂不支持 Wayland），测试覆盖少于 macOS 和 Windows。
-- **未覆盖架构**：官方发布包暂不提供 Intel Mac（`x86_64`）、Windows `arm64` 或 32 位 Android 安装包（如需其他架构可参考[分平台构建指南](docs/BUILD.zh-CN.md)自行编译）。
+- **其他平台与架构**：当前版本暂仅发布 Windows `x64` 和 Android `arm64-v8a` 安装包；如需其他平台或架构可参考[分平台构建指南](docs/BUILD.zh-CN.md)自行编译。
 
 ## 快速开始
 
