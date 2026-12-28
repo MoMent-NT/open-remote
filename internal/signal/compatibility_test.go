@@ -191,3 +191,27 @@ func TestDeviceUpdateReportsOnlyAfterUpdatedHostReturns(t *testing.T) {
 		t.Fatalf("the force policy did not enqueue an opted-in update: %+v", msg.Update)
 	}
 }
+
+func TestMFVersionCompatibilityAndChannelIsolation(t *testing.T) {
+	if !validAppVersion("MF0.1.0-B") {
+		t.Fatal("expected MF0.1.0-B to be valid")
+	}
+	for _, bad := range []string{"MF", "MF01.2.3", "01.2.3", "MF0.1.0-" + strings.Repeat("a", 30)} {
+		if validAppVersion(bad) {
+			t.Fatalf("expected %q to be invalid", bad)
+		}
+	}
+	if !versionBelow("MF0.1.0-B", "MF0.1.1-B") || !versionBelow("MF0.1.0-B", "MF0.1.0-C") || !versionBelow("MF0.1.0-B", "MF0.1.0") {
+		t.Fatal("MF version ordering mismatch")
+	}
+	if versionBelow("MF0.1.0-B", "0.2.0") || versionBelow("0.1.0", "MF0.2.0-B") {
+		t.Fatal("cross-channel comparison should return false")
+	}
+	dev := normalizeDeviceVersion(Device{
+		ID: strings.Repeat("a", 32), Platform: "windows", Name: "Win",
+		AppVersion: "MF0.1.0-B", AppBuild: "126", Protocol: controlProtocol, CanUpdate: true,
+	}, true)
+	if dev.AppVersion != "MF0.1.0-B" || !dev.CanUpdate {
+		t.Fatalf("MF device version was cleared unexpectedly: %+v", dev)
+	}
+}

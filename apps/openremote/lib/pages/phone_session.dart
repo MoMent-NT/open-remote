@@ -774,6 +774,15 @@ class _PhoneSessionPageState extends State<PhoneSessionPage>
   @override
   void didChangeMetrics() {
     super.didChangeMetrics();
+    final view = View.maybeOf(context);
+    if (view != null) {
+      final keyboardVisible = view.viewInsets.bottom > 0;
+      // The platform can dismiss the keyboard while the editor still has focus.
+      if (_keyboardWasVisible && !keyboardVisible && _keyboardFocus.hasFocus) {
+        _keyboardFocus.unfocus();
+      }
+      _keyboardWasVisible = keyboardVisible;
+    }
     unawaited(_refreshIosPhysicalCutout());
     if (!kIsWeb && defaultTargetPlatform == TargetPlatform.iOS) {
       _cutoutSettleTimer?.cancel();
@@ -1226,12 +1235,6 @@ class _PhoneSessionPageState extends State<PhoneSessionPage>
     super.didChangeDependencies();
     _lockPortraitOnExit = locksPortraitOutsideSession(View.of(context).display);
     _unlock.strings = S.of(context);
-    final keyboardVisible = MediaQuery.viewInsetsOf(context).bottom > 0;
-    // The platform can dismiss the keyboard while the editor still has focus.
-    if (_keyboardWasVisible && !keyboardVisible && _keyboardFocus.hasFocus) {
-      _keyboardFocus.unfocus();
-    }
-    _keyboardWasVisible = keyboardVisible;
   }
 
   void _syncViewerMute() {
@@ -1511,6 +1514,7 @@ class _PhoneSessionPageState extends State<PhoneSessionPage>
             ],
           );
           return Scaffold(
+            resizeToAvoidBottomInset: false,
             backgroundColor: _punchAndroidVideoHole
                 ? Colors.transparent
                 : Colors.black,

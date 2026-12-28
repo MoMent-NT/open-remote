@@ -1,0 +1,280 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// OpenRemote original portions only. Copyright (c) 2026 pepedd864.
+// See LICENSE and NOTICE (GPLv3 section 7(b) attribution). No warranty.
+// Third-party materials retain their own licenses. See THIRD_PARTY.md.
+
+import 'dart:async';
+
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, debugDefaultTargetPlatformOverride;
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:openremote_app/blind_pairing.dart';
+import 'package:openremote_app/file_transfer/file_transfer_window.dart';
+import 'package:openremote_app/file_transfer/files_process.dart';
+import 'package:openremote_app/incoming.dart' show rootNavigatorKey;
+import 'package:openremote_app/lan_directory.dart';
+import 'package:openremote_app/lan_ui.dart';
+import 'package:openremote_app/pages/session/remote_models.dart';
+import 'package:openremote_app/state.dart';
+import 'package:openremote_app/strings.dart';
+import 'package:openremote_client/openremote_client.dart';
+import 'package:openremote_ui/openremote_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+class _FakeBridge implements FilesProcess {
+  final commands = <Map<String, Object?>>[];
+  final _events = StreamController<LanJson>(sync: true);
+  bool stopped = false;
+
+  @override
+  Stream<LanJson> get events => _events.stream;
+
+  @override
+  void send(Map<String, Object?> command) => commands.add(command);
+
+  @override
+  void stop() {
+    stopped = true;
+    if (!_events.isClosed) _events.close();
+  }
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  const nativeChannel = MethodChannel('openremote_native');
+  const vaultChannel = MethodChannel('openremote_native/remote');
+
+  Future<(_FakeBridge, AppState, SharedPreferences)> createState(
+    WidgetTester tester, {
+    Map<String, Object> initialPrefs = const {},
+  }) async {
+    SharedPreferences.setMockInitialValues(initialPrefs);
+    final prefs = await SharedPreferences.getInstance();
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(nativeChannel, (_) async => 'TestPC');
+    messenger.setMockMethodCallHandler(vaultChannel, (call) async => switch (call.method) {
+      'unlockVaultRead' => 'f' * 64,
+      'unlockVaultWrite' => true,
+      _ => null,
+    });
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(nativeChannel, null);
+      messenger.setMockMethodCallHandler(vaultChannel, null);
+      AppState.testLanBridge = null;
+    });
+    final bridge = _FakeBridge();
+    AppState.testLanBridge = (_, _) async => bridge;
+    final state = AppState(appearance: ORAppearance());
+    await state.lan.start(
+      prefs,
+      LocalDevice(id: 'd' * 32, name: 'Me', platform: 'windows'),
+    );
+    state.lan.origin = 'http://127.0.0.1:4567';
+    state.lan.visible = true;
+    return (bridge, state, prefs);
+  }
+
+  Widget wrap(AppState state, Locale locale, Widget child) => AppScope(
+    state: state,
+    child: MaterialApp(
+      navigatorKey: rootNavigatorKey,
+      locale: locale,
+      supportedLocales: const [Locale('zh'), Locale('en')],
+      localizationsDelegates: GlobalMaterialLocalizations.delegates,
+      theme: ORTheme.build(brightness: Brightness.dark),
+      home: Scaffold(body: child),
+    ),
+  );
+
+  test('temporary share file target obeys allowFiles and stays isolated', () {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+
+    const denied = RemoteTarget(
+      server: 'http://127.0.0.1:4123',
+      token: 'lan:once-1',
+      source: 'phone',
+      target: 'host-1',
+      platform: 'windows',
+      temporary: true,
+      allowFiles: false,
+    );
+    expect(supportsFileTarget(denied), isFalse);
+
+    const allowed = RemoteTarget(
+      server: 'http://127.0.0.1:4123',
+      token: 'lan:once-2',
+      source: 'phone',
+      target: 'host-1',
+      platform: 'windows',
+      temporary: true,
+      allowFiles: true,
+      sharePermissions: BlindSharePermissions(
+        clipboard: false,
+        audio: true,
+        files: true,
+        microphone: true,
+        gamepad: false,
+      ),
+    );
+    expect(supportsFileTarget(allowed), isTrue);
+
+    const paired = RemoteTarget(
+      server: 'http://127.0.0.1:4123',
+      token: 'lan:binding',
+      source: 'phone',
+      target: 'host-1',
+      platform: 'windows',
+    );
+    expect(fileTransferTargetKey(allowed), isNot(fileTransferTargetKey(paired)));
+    expect(fileTransferTargetKey(allowed), contains('share:host-1:lan:once-2'));
+
+    final restored = RemoteTarget.fromArguments(allowed.toArguments());
+    expect(restored, isNotNull);
+    expect(restored!.allowFiles, isTrue);
+    expect(restored.sharePermissions, allowed.sharePermissions);
+  });
+
+  test('ending temporary share stops only its own file worker, never LAN files worker', () {
+    final state = AppState(appearance: ORAppearance());
+    addTearDown(state.dispose);
+    final lanFiles = _FakeBridge();
+    final shareHost = LanPeer('c' * 32, 'Guest', 'windows', 'b' * 64)
+      ..token = 'lan:once-share';
+    final shareFiles = _FakeBridge();
+    final otherShareHost = LanPeer('e' * 32, 'Other', 'windows', 'b' * 64)
+      ..token = 'lan:once-other';
+
+    state.putLanWorkerForTest('files', lanFiles);
+    state.putLanWorkerForTest(state.sharedFilesWorkerKeyForTest(shareHost), shareFiles);
+
+    // Ending a temporary host without its own files worker must leave LAN files running.
+    state.stopSharedHostFilesForTest(otherShareHost);
+    expect(lanFiles.stopped, isFalse);
+    expect(shareFiles.stopped, isFalse);
+
+    // Ending a temporary host with its own files worker stops only that worker.
+    state.stopSharedHostFilesForTest(shareHost);
+    expect(shareFiles.stopped, isTrue);
+    expect(lanFiles.stopped, isFalse);
+  });
+
+  for (final locale in [const Locale('zh'), const Locale('en')]) {
+    testWidgets(
+      'P0 #7 temporary assist confirmation dialog accurately lists scope (${locale.languageCode})',
+      (tester) async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+        addTearDown(() => debugDefaultTargetPlatformOverride = null);
+        final (bridge, state, _) = await createState(tester);
+        addTearDown(state.dispose);
+        installLanDialogs(state);
+
+        await tester.pumpWidget(wrap(state, locale, const SizedBox.shrink()));
+        await tester.pumpAndSettle();
+        final s = S.of(rootNavigatorKey.currentContext!);
+        final peer = LanPeer('c' * 32, 'PeerPC', 'windows', 'b' * 64);
+
+        final cases = <(String, bool, BlindSharePermissions?, List<bool>?)>[
+          ('default', true, const BlindSharePermissions(), [true, true, false, false, false]),
+          ('all-off', true, const BlindSharePermissions(clipboard: false, audio: false), [false, false, false, false, false]),
+          (
+            'custom',
+            true,
+            const BlindSharePermissions(clipboard: false, audio: true, files: true, microphone: true, gamepad: true),
+            [false, true, true, true, true],
+          ),
+          ('controller-unknown', false, null, null),
+        ];
+
+        for (final (name, incoming, perms, expectedFlags) in cases) {
+          if (incoming) {
+            expect(state.lan.showBlindInvite(true, temporary: true), isTrue, reason: name);
+          } else {
+            expect(state.lan.pairBlind('001234567', temporary: true), isTrue, reason: name);
+          }
+          state.lan.receive({
+            'kind': 'confirm',
+            'id': 'q-$name',
+            'device': peer.identity,
+            'code': '123456',
+            'incoming': incoming,
+            'temporary': true,
+            if (perms != null) 'permissions': perms.toJson(),
+          });
+          await tester.pumpAndSettle();
+
+          if (expectedFlags == null) {
+            expect(find.text(s.blindShareConfirmUnknown), findsOneWidget, reason: name);
+            expect(find.text(s.blindSharePermAllowed), findsNothing, reason: name);
+          } else {
+            expect(find.text(s.blindShareConfirmIntro), findsOneWidget, reason: name);
+            expect(find.text(s.blindPermClipboard), findsOneWidget, reason: name);
+            expect(find.text(s.blindPermAudio), findsOneWidget, reason: name);
+            expect(find.text(s.blindPermFiles), findsOneWidget, reason: name);
+            expect(find.text(s.blindPermMicrophone), findsOneWidget, reason: name);
+            expect(find.text(s.blindPermGamepad), findsOneWidget, reason: name);
+            final allowedCount = expectedFlags.where((v) => v).length;
+            final deniedCount = expectedFlags.where((v) => !v).length;
+            expect(find.text(s.blindSharePermAllowed), findsNWidgets(allowedCount), reason: name);
+            expect(find.text(s.blindSharePermDenied), findsNWidgets(deniedCount), reason: name);
+          }
+
+          // Deny to close cleanly before next case.
+          await tester.tap(find.text(s.deny));
+          await tester.pumpAndSettle();
+          state.lan.receive({'kind': 'failed'});
+          await tester.pump();
+          expect(bridge.commands.where((c) => c['kind'] == 'answer').last['allow'], isFalse);
+        }
+      },
+    );
+  }
+
+  testWidgets('P0 #8 + #3 BlindAssistPage preserves long-term switch and frees idle invite on leave', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    final (_, state, prefs) = await createState(tester);
+    addTearDown(state.dispose);
+
+    // 1. Long-term cross-network OFF: entering BlindAssistPage does NOT turn it on or auto-invite.
+    await tester.pumpWidget(wrap(state, const Locale('zh'), const BlindAssistPage()));
+    await tester.pumpAndSettle();
+    final s = S.of(rootNavigatorKey.currentContext!);
+    expect(state.lan.blindEnabled, isFalse);
+    expect(state.lan.blindInviting, isFalse);
+    expect(prefs.getBool('lan.blindEnabled.v1'), isNull);
+    expect(find.text(s.blindAssistTempNetworkHint), findsOneWidget);
+    expect(find.text(s.blindAssistGenerateCode), findsOneWidget);
+
+    // Explicitly generating temporary code keeps long-term switch OFF.
+    await tester.tap(find.text(s.blindAssistGenerateCode));
+    await tester.pump();
+    expect(state.lan.blindInviting, isTrue);
+    expect(state.lan.assistActive, isTrue);
+    expect(state.lan.blindEnabled, isFalse);
+    expect(prefs.getBool('lan.blindEnabled.v1'), isNull);
+
+    // Switching to LanPairingPage cancels the idle temporary invite so LAN pairing is usable.
+    await tester.pumpWidget(wrap(state, const Locale('zh'), const LanPairingPage()));
+    await tester.pumpAndSettle();
+    expect(state.lan.blindInviting, isFalse);
+    expect(state.lan.assistActive, isFalse);
+    expect(state.lan.blindEnabled, isFalse);
+
+    // 2. Long-term cross-network ON: entering auto-requests; leaving cancels idle invite and keeps switch ON.
+    expect(await state.lan.setBlindEnabled(true), isTrue);
+    await tester.pumpWidget(wrap(state, const Locale('zh'), const BlindAssistPage()));
+    await tester.pumpAndSettle();
+    expect(state.lan.blindInviting, isTrue);
+    expect(state.lan.blindEnabled, isTrue);
+
+    await tester.pumpWidget(wrap(state, const Locale('zh'), const LanPairingPage()));
+    await tester.pumpAndSettle();
+    expect(state.lan.blindInviting, isFalse);
+    expect(state.lan.blindEnabled, isTrue);
+    expect(prefs.getBool('lan.blindEnabled.v1'), isTrue);
+  });
+}

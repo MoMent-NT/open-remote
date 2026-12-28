@@ -129,6 +129,18 @@ class S {
     '刷新临时共享码',
     'Refresh temporary share code',
   );
+  String get blindAssistGenerateCode => _t(
+    '生成临时共享码',
+    'Generate temporary share code',
+  );
+  String get blindAssistTempNetworkHint => _t(
+    '长期跨网连接已关闭。生成临时共享码仅在本次协助期间临时连接信令（最长 10 分钟或会话结束即止），不会开启长期设置，也不会让已配对设备上线。',
+    'Long-term remote access is off. Generating a code connects to signaling only for this session (up to 10 minutes or until it ends), without changing settings or bringing paired devices online.',
+  );
+  String get blindAssistTempJoinHint => _t(
+    '长期跨网连接已关闭。连接对方临时共享码仅本次协助使用临时信令，不修改长期设置。',
+    'Long-term remote access is off. Joining with a temporary code uses temporary signaling for this session only without changing your setting.',
+  );
   String get blindAssistCopyCode => _t('复制共享码', 'Copy share code');
   String get blindAssistPartnerTitle => _t(
     '连接对方的临时共享码',
@@ -186,10 +198,32 @@ class S {
     'The 9-digit code expires in 10 minutes. Closing this dialog cancels it.',
   );
   String get blindShareScope => _t(
-    '双方核对并确认后立即允许本次远控，不再询问。禁止文件传输、剪贴板同步、音频、终端和无人值守访问。结束后授权失效，不绑定设备。',
-    'Once both sides confirm the codes match, remote control starts without another prompt. No file transfers, clipboard sync, audio, terminal or unattended access. Access ends with this session. Devices are not paired.',
+    '双方核对并确认后立即允许本次远控。实际可用的附加权限（剪切板、音频、文件传输、麦克风、虚拟手柄）以确认页显示的本次授权范围为准；禁止终端和无人值守访问。结束后授权失效，不绑定设备。',
+    'Once both sides confirm the codes match, remote control starts for this session. Extra permissions (clipboard, audio, file transfer, microphone, gamepad) follow the scope shown on the confirmation screen. Terminal and unattended access are disabled. Access ends with this session and devices are not paired.',
   );
-  String get blindShareMatch => _t('一致，允许一次远控', 'Codes match, allow once');
+  String get blindShareConfirmIntro => _t(
+    '双方核对并确认后立即允许本次远控，不再询问。禁止终端和无人值守访问，结束后授权失效，不绑定设备。',
+    'Once both sides confirm the codes match, remote control starts without another prompt. Terminal and unattended access are disabled. Access ends with this session and devices are not paired.',
+  );
+  String get blindShareConfirmUnknown => _t(
+    '附加权限（剪切板、音频、文件传输、麦克风、虚拟手柄）由被控端选择，连接后显示实际可用项。禁止终端和无人值守访问，结束后授权失效，不绑定设备。',
+    'Extra permissions (clipboard, audio, file transfer, microphone, gamepad) are chosen by the host; actual available items are shown after connecting. Terminal and unattended access are disabled. Access ends with this session and devices are not paired.',
+  );
+  String get blindShareConfirmHostSelected => _t(
+    '以上为被控端本次选择的权限，最终可用项以协商结果和设备能力为准。',
+    'These are the host’s selected permissions for this session. Final availability depends on negotiation and device capabilities.',
+  );
+  String get blindSharePermAllowed => _t('允许', 'Allowed');
+  String get blindSharePermDenied => _t('禁止', 'Disabled');
+  String blindShareSessionAllowed(String items) => _t(
+    '本次协助已允许：$items',
+    'Enabled for this session: $items',
+  );
+  String get blindShareSessionControlOnly => _t(
+    '本次协助仅允许远程控制',
+    'Remote control only for this session',
+  );
+  String get blindShareMatch => _t('一致，允许一次远控', 'Match & allow');
   String get blindCode => _t('绑定码、临时码或邀请链接', 'Pairing code, one-time code or link');
   String get blindInviteHint => _t(
     '8 位绑定码，5 分钟内有效，仅可使用一次。仅分享给要配对的设备。关闭窗口会取消邀请。',
@@ -412,6 +446,22 @@ class S {
   String lanForgetText(String name) => _t(
     '将取消与「$name」的配对，并断开通过配对建立的连接。账号中的设备不受影响。',
     'Unpair and disconnect paired sessions with $name? Account devices are unaffected.',
+  );
+  String get lanUnpairSaveFailed => _t(
+    '当前会话已解除信任，但本机配对记录保存失败。请重试以防重启后状态异常。',
+    'Trust was revoked for this session, but saving locally failed. Retry to keep the change after restart.',
+  );
+  String get lanUnpairNotifySaveFailed => _t(
+    '本机已取消配对，但待同步的对端撤销通知保存失败。可点击重试。',
+    'Unpaired locally, but saving the pending peer notification failed. Tap retry to save it.',
+  );
+  String get lanPairConflictSuspended => _t(
+    '检测到无法确认先后的旧配对与撤销记录，已暂停自动信任。如需继续使用请重新配对。',
+    'Conflicting legacy pairing and revocation records were found. Auto-trust is suspended; pair again to continue.',
+  );
+  String get lanInviteActiveNotice => _t(
+    '当前有进行中的跨网邀请，取消后可发起局域网配对。',
+    'A cross-network invitation is active. Cancel it to start LAN pairing.',
   );
   String lanExit(String names) => _t(
     '退出后，已配对设备仍可通过局域网或已启用的跨网连接访问。$names',

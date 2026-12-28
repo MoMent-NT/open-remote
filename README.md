@@ -206,7 +206,7 @@ flowchart LR
 
 - **LAN direct**: paired devices on the same local network exchange signaling and media directly without any external server.
 - **Account-free cross-network & remote assistance**: the built-in Cloudflare Worker (`https://openremote.m2nt.xyz`, backed by Durable Objects `SignalRoom` and `CodeStore`) handles single-use short-code redemption and end-to-end signaling, while STUN establishes direct WebRTC P2P connections. **No TURN relay is provided**—all video and control traffic flows directly between devices (strict symmetric NATs may fail to connect directly).
-- **Mutual unpair sync**: unpairing on either side immediately revokes the peer when online, or completes revocation automatically when the offline peer reconnects.
+- **Mutual unpair sync**: removing a pairing locally and notifying the remote peer are separate steps. Unpairing on either side immediately revokes the peer when online. When the peer is offline, automatic sync requires the pending revocation record to still be retained locally (up to **16** pending records are kept; records older than **14 days** are pruned on startup). If an offline peer reconnects after its record was evicted or expired, it may still show the old device—remove it manually under Device Info.
 - **Tech stack**: clients are built with Flutter, using native C++ and Kotlin on Windows and Android (upstream retains Swift, macOS and Linux code); transport and self-hosted server are written in Go on top of [Pion WebRTC](https://github.com/pion/webrtc); serverless cross-network signaling runs on TypeScript / Cloudflare Workers.
 
 | Path | Contents |

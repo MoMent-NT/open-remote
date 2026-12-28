@@ -193,7 +193,7 @@ flowchart LR
 
 - **局域网直连**：已配对设备在同一局域网直接交换信令与媒体，不经过外部服务器。
 - **无账号跨网与远程协助**：通过内置 Cloudflare Worker（`https://openremote.m2nt.xyz`，基于 Durable Objects `SignalRoom` 与 `CodeStore`）完成一次性短码兑换与端到端信令交换，并借助 STUN 进行 P2P 打洞直连；**不提供 TURN 流量中继**，所有画面与控制数据直接在设备间传输（对称 NAT 等严格网络下可能无法直连）。
-- **双向取消配对**：任一方解除配对后，在线时立即同步撤销，离线时则在重新上线后自动完成撤销。
+- **双向取消配对**：本机移除配对与对端收到撤销通知是两个独立步骤。任一方解除配对后，在线时立即同步撤销；对端离线时，同步依赖本机仍保留待通知记录（最多保留 **16** 条，启动时会清理超过 **14 天** 的记录）。若对端在记录被清理或过期后才重新上线，其设备列表中可能仍显示旧设备，届时在「设备详情」中手动取消配对即可。
 - **技术栈**：客户端基于 Flutter，Windows / Android 原生层使用 C++ 与 Kotlin（上游保留 Swift、macOS 与 Linux 代码）；传输层与服务端基于 Go 和 [Pion WebRTC](https://github.com/pion/webrtc)；无账号跨网信令基于 TypeScript / Cloudflare Workers。
 
 | 路径 | 内容 |

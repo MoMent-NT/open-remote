@@ -45,11 +45,16 @@ func (s *oneTimeShare) allows(m message) bool {
 // startShareLocked 接管节点锁并在发布临时授权前释放。
 func (n *node) startShareLocked(w *wire, p identity, ticket string, incoming bool, perms SharePermissions) error {
 	b := &n.blind
-	if b.share != nil || b.site == nil || w.site != b.site || incoming && (!b.host || n.desktop != nil || n.switching || n.usage != "") {
+	siteOK := (b.site != nil && w.site == b.site) || (b.assistSite != nil && w.site == b.assistSite)
+	if b.share != nil || !siteOK || incoming && (!b.host || n.desktop != nil || n.switching || n.usage != "") {
 		n.mu.Unlock()
 		return errDenied
 	}
-	ctx, cancel := context.WithCancel(b.ctx)
+	parent := b.ctx
+	if b.assistSite != nil && w.site == b.assistSite && b.assistCtx != nil {
+		parent = b.assistCtx
+	}
+	ctx, cancel := context.WithCancel(parent)
 	s := &oneTimeShare{peer: p, ctx: ctx, cancel: cancel, site: w.site, ticket: ticket, incoming: incoming, perms: perms}
 	b.share = s
 	n.mu.Unlock()
@@ -118,6 +123,7 @@ func (n *node) endShare(s *oneTimeShare) {
 	if n.blind.share == s {
 		n.blind.share = nil
 	}
+	n.cleanupAssistLocked()
 	n.mu.Unlock()
 	n.emit(event{"kind": "blind-share-ended", "incoming": s.incoming, "id": s.peer.ID, "token": s.peer.token})
 }

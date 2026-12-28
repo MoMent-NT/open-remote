@@ -619,7 +619,7 @@ func TestBlindInviteIsSingleUseAndExpires(t *testing.T) {
 	enableBlind(t, b, server)
 	invitation := blindInvitation(t, b)
 	blindPairWith(t, a, b, invitation)
-	if b.spendTicket(invitation.Ticket) {
+	if b.spendTicket(invitation.Ticket, false) {
 		t.Fatal("ticket was accepted twice")
 	}
 
@@ -628,14 +628,14 @@ func TestBlindInviteIsSingleUseAndExpires(t *testing.T) {
 	enableBlind(t, d, server)
 	stale := blindInvitation(t, d)
 	d.blindInviteShow(false)
-	if d.spendTicket(stale.Ticket) {
+	if d.spendTicket(stale.Ticket, false) {
 		t.Fatal("cancelled ticket was accepted")
 	}
 	old := blindInvitation(t, d)
 	d.mu.Lock()
 	d.blind.invite.cancel()
 	d.mu.Unlock()
-	if d.spendTicket(old.Ticket) {
+	if d.spendTicket(old.Ticket, false) {
 		t.Fatal("expired ticket was accepted")
 	}
 }
@@ -902,5 +902,132 @@ func TestBlindRepairAfterUnpairClearsRevocation(t *testing.T) {
 	}
 	if _, ok := b.peer(a.self.ID); !ok {
 		t.Fatal("b dropped new pairing")
+	}
+}
+
+func TestBlindSharePreConfirmPermissionsAndIsolation(t *testing.T) {
+	_, server := newBlindRelay(t)
+	a, b := blindFixture(t, "a", "android", false), blindFixture(t, "b", "windows", true)
+	enableBlind(t, a, server)
+	enableBlind(t, b, server)
+
+	// Host configures custom permissions BEFORE confirmation.
+	chosen := SharePermissions{Clipboard: false, Audio: true, Files: true, Microphone: true, Gamepad: false}
+	b.mu.Lock()
+	b.blind.sharePerms = chosen
+	b.mu.Unlock()
+	b.showBlindCode(true, true)
+	e := waitBlind(t, b, "", "blind-invite")
+	a.blindPair(command{Code: e["code"].(string)})
+	x, y := waitBlind(t, a, "", "confirm"), waitBlind(t, b, "", "confirm")
+
+	// Both sides must see the exact same frozen permissions BEFORE approving.
+	if x["permissions"] != chosen || y["permissions"] != chosen {
+		t.Fatalf("pre-confirm permissions mismatch: viewer=%+v host=%+v want=%+v", x["permissions"], y["permissions"], chosen)
+	}
+
+	// Mutating host defaults while confirmation is open MUST NOT widen the granted session!
+	b.mu.Lock()
+	b.blind.sharePerms = SharePermissions{Clipboard: true, Audio: true, Files: true, Microphone: true, Gamepad: true}
+	b.mu.Unlock()
+
+	for i, f := range []fixture{a, b} {
+		f.mu.Lock()
+		f.pending[[]event{x, y}[i]["id"].(string)] <- true
+		f.mu.Unlock()
+	}
+	sv := waitBlind(t, a, "", "blind-shared")
+	sh := waitBlind(t, b, "", "blind-shared")
+	if sv["permissions"] != chosen || sh["permissions"] != chosen {
+		t.Fatalf("default mutation widened in-flight share: viewer=%+v host=%+v want=%+v", sv["permissions"], sh["permissions"], chosen)
+	}
+	a.mu.Lock()
+	aShare := a.blind.share
+	a.mu.Unlock()
+	b.mu.Lock()
+	bShare := b.blind.share
+	b.mu.Unlock()
+	if aShare == nil || bShare == nil || aShare.perms != chosen || bShare.perms != chosen {
+		t.Fatalf("oneTimeShare perms mismatch: a=%+v b=%+v want=%+v", aShare, bShare, chosen)
+	}
+	a.endShare(aShare)
+	b.endShare(bShare)
+	waitBlind(t, a, "", "blind-share-ended")
+	waitBlind(t, b, "", "blind-share-ended")
+
+	// Long-term cross-network origin remains intact after temporary share ends.
+	b.mu.Lock()
+	origin := b.blind.origin
+	b.mu.Unlock()
+	if origin != server.URL {
+		t.Fatalf("ending temporary share cleared long-term origin: %q", origin)
+	}
+}
+
+func TestBlindAssistSiteWorksWithoutLongTermOrigin(t *testing.T) {
+	_, server := newBlindRelay(t)
+	a, b := blindFixture(t, "a", "android", false), blindFixture(t, "b", "windows", true)
+
+	// Pre-seed independent assistSite using httptest TLS client while keeping blind.origin empty!
+	for _, f := range []fixture{a, b} {
+		site, err := blindsignal.NewSite(server.URL, server.Client())
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		f.mu.Lock()
+		f.blind.assistOrigin = server.URL
+		f.blind.assistSite = site
+		f.blind.assistCtx = ctx
+		f.blind.assistCancel = cancel
+		f.mu.Unlock()
+	}
+
+	b.showBlindCode(true, true, server.URL)
+	e := waitBlind(t, b, "", "blind-invite")
+	if e["temporary"] != true || e["origin"] != server.URL {
+		t.Fatalf("unexpected assist invite: %+v", e)
+	}
+	a.blindPair(command{Code: e["code"].(string), Temporary: true, BlindOrigin: server.URL})
+	x, y := waitBlind(t, a, "", "confirm"), waitBlind(t, b, "", "confirm")
+	for i, f := range []fixture{a, b} {
+		f.mu.Lock()
+		f.pending[[]event{x, y}[i]["id"].(string)] <- true
+		f.mu.Unlock()
+	}
+	waitBlind(t, a, "", "blind-shared")
+	waitBlind(t, b, "", "blind-shared")
+
+	for _, f := range []fixture{a, b} {
+		f.mu.Lock()
+		s := f.blind.share
+		if f.blind.origin != "" || f.blind.site != nil {
+			f.mu.Unlock()
+			t.Fatalf("temporary assist leaked into long-term blind state: origin=%q", f.blind.origin)
+		}
+		f.mu.Unlock()
+		if s != nil {
+			f.endShare(s)
+		}
+	}
+	waitBlind(t, a, "", "blind-share-ended")
+	waitBlind(t, b, "", "blind-share-ended")
+
+	// After temporary share ends, assist resources must be cleaned up once invite/pair goroutines unwind.
+	for _, f := range []fixture{a, b} {
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			f.mu.Lock()
+			cleaned := f.blind.assistSite == nil && f.blind.assistOrigin == ""
+			origin := f.blind.assistOrigin
+			f.mu.Unlock()
+			if cleaned {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("assist resources not cleaned up: origin=%q", origin)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
 	}
 }

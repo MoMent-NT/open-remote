@@ -496,6 +496,22 @@ extension _SessionViewer on _PhoneSessionPageState {
         });
         if (wasSwitching && !grantedControl) {
           _showHint(S.of(context).switchToControlViewOnly);
+        } else if (_remote?.temporary == true) {
+          final s = S.of(context);
+          final allowed = <String>[
+            if (_clipboardAllowed) s.blindPermClipboard,
+            if (_audioAllowed) s.blindPermAudio,
+            if (_remote?.allowFiles == true) s.blindPermFiles,
+            if (_remote?.sharePermissions?.microphone == true)
+              s.blindPermMicrophone,
+            if (_remote?.sharePermissions?.gamepad == true)
+              s.blindPermGamepad,
+          ];
+          _showHint(
+            allowed.isEmpty
+                ? s.blindShareSessionControlOnly
+                : s.blindShareSessionAllowed(allowed.join('、')),
+          );
         }
         _syncMobileInputState();
         _syncCursorVisibility();

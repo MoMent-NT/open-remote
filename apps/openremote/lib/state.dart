@@ -237,7 +237,12 @@ class AppState extends ChangeNotifier {
 
   // Incoming sessions (desktop host).
   bool _servingLanTool = false;
-  late final lan = LanDirectory(_notify);
+  @visibleForTesting
+  static Future<FilesProcess> Function(String, String)? testLanBridge;
+  late final lan = LanDirectory(
+    _notify,
+    startBridge: testLanBridge ?? FilesProcess.start,
+  );
   ORRemoteHost? _lanHost, _receivingHost;
   Completer<void>? _lanHostReleased;
   ({String ref, String id, IncomingRequest request, Completer<String> decision})? _handoff;

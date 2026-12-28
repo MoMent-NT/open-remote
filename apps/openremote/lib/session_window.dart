@@ -194,8 +194,13 @@ Future<void> openRemoteSession(
 Future<void> openSharedSession(BuildContext context, LanPeer peer, String token) async {
   final state = AppScope.of(context);
   final source = state.client.device?.id;
-  if (source == null || !state.lan.ready || !state.lan.blindEnabled) return;
-  final allowFiles = state.lan.activeSharePermissions.files;
+  if (source == null ||
+      !state.lan.ready ||
+      !(state.lan.blindEnabled || state.lan.assistActive)) {
+    return;
+  }
+  final sharePerms = state.lan.activeSharePermissions;
+  final allowFiles = sharePerms.files;
   final device = MockDevice.fromRemote(RemoteDevice(
     id: peer.id, name: peer.name, platform: peer.platform,
     online: true, busy: false, accepts: true, filesOnline: allowFiles,
@@ -209,6 +214,7 @@ Future<void> openSharedSession(BuildContext context, LanPeer peer, String token)
     mode: 'control',
     temporary: true,
     allowFiles: allowFiles,
+    sharePermissions: sharePerms,
   );
   try {
     await _openInline(context, device, target, null);
@@ -257,11 +263,19 @@ Future<void> _openInline(
               onFiles:
                   device.remote?.filesOnline == true &&
                       supportsFileTarget(remote)
-                  ? (context, relayOnly) => openDeviceFiles(
-                      context,
-                      device,
-                      relayOnly: relayOnly,
-                    )
+                  ? (context, relayOnly) => remote?.temporary == true
+                        ? openFileTransfer(
+                            context,
+                            target: remote!,
+                            relayOnly: relayOnly,
+                            deviceName: device.name,
+                            appearance: _appearanceArguments(appearance),
+                          )
+                        : openDeviceFiles(
+                            context,
+                            device,
+                            relayOnly: relayOnly,
+                          )
                   : null,
               onRestart: device.remote?.tools == true
                   ? (context) =>

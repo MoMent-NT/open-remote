@@ -2227,6 +2227,26 @@ void main() {
       );
     },
   );
+
+  test(
+    'MF channel builds explicitly mark supportsRemoteInstall as false on Windows',
+    () async {
+      final updates = ReleaseUpdates(
+        client: MockClient((_) async => http.Response('[]', 200)),
+        platform: TargetPlatform.windows,
+        installedBuild: () async => PackageInfo(
+          appName: 'OpenRemote',
+          packageName: 'openremote',
+          version: 'MF0.1.0-B',
+          buildNumber: '126',
+        ),
+      );
+      addTearDown(updates.dispose);
+      await updates.readInstalledBuild();
+      expect(updates.isManualDownloadChannel, isTrue);
+      expect(updates.supportsRemoteInstall, isFalse);
+    },
+  );
 }
 
 String _nativePath(String path) => path.replaceAll('/', Platform.pathSeparator);

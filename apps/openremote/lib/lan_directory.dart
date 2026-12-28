@@ -28,6 +28,7 @@ class LanPeer {
   LanPeer(this.id, this.name, this.platform, this.pin);
   final String id, name, platform, pin;
   String? address, alias, token;
+  int? _seq;
   // Recent addresses, newest first. A paired device may be reachable on the
   // local network at home and through Tailscale or a similar network elsewhere.
   List<String> known = const [];
@@ -69,6 +70,7 @@ class LanPeer {
   };
   LanJson get saved => {
     ...identity,
+    'seq': ?_seq,
     'blindRoom': ?_blindRoom,
     'alias': ?alias,
     'address': ?address,
@@ -91,6 +93,7 @@ class LanPeer {
       p = parse(data);
       if (p == null) return null;
       p.alias = data['alias'] as String?;
+      p._seq = data['seq'] is int ? data['seq'] as int : null;
       p._setBlindRoom(data['blindRoom']);
       p.address = data['address'] as String?;
       p.known = (data['addresses'] as List? ?? [?p.address])
@@ -234,6 +237,11 @@ class LanDirectory with WidgetsBindingObserver {
   static const maxRecent = 5;
   final paired = <String, LanPeer>{}, seen = <String, LanPeer>{};
   final _revoked = <String, _RevokedPeer>{};
+  final conflictedPairs = <String, LanPeer>{};
+  final pendingUnpairSave = <String, LanPeer>{};
+  final pendingRevokeSave = <String, _RevokedPeer>{};
+  int _opSeq = 0;
+  void Function(List<LanPeer>)? pairConflictsDetected;
 
   /// Unpaired computers, newest first. Discovery cannot find one through
   /// Tailscale or a similar network, so its addresses are kept to pair again.
@@ -265,8 +273,10 @@ class LanDirectory with WidgetsBindingObserver {
   bool allowPublic = false;
   /// 当前生效的信令地址，跨网关闭时为空。
   String _blindOrigin = '';
+  String _assistOrigin = '';
   String get blindOrigin => _blindOrigin;
   bool get blindEnabled => _blindOrigin.isNotEmpty;
+  bool get assistActive => _assistOrigin.isNotEmpty;
   bool _savingBlind = false;
   BlindInvite? _blindInvite;
   BlindInvite? get blindInvite => _blindInvite;
@@ -277,7 +287,10 @@ class LanDirectory with WidgetsBindingObserver {
   LanPeer? _activeHost;
   BlindSharePermissions _sharePermissions = const BlindSharePermissions();
   BlindSharePermissions get sharePermissions => _sharePermissions;
+  BlindSharePermissions? _confirmingSharePerms;
+  BlindSharePermissions? get confirmingSharePermissions => _confirmingSharePerms;
   BlindSharePermissions _activeHostPerms = const BlindSharePermissions();
+  BlindSharePermissions get activeHostSharePermissions => _activeHostPerms;
   BlindSharePermissions _activeViewerPerms = const BlindSharePermissions();
   BlindSharePermissions get activeSharePermissions => _activeViewerPerms;
   ({String id, String token})? _sharedViewer;
@@ -294,6 +307,7 @@ class LanDirectory with WidgetsBindingObserver {
   String? blindError;
   bool get blindPairing => pairing == 'blind';
   bool get canInviteBlind => ORRemote.supported && visible && blindEnabled;
+  bool get canInviteAssist => ORRemote.supported && visible;
   String? _ticket, _hostPin;
   bool _codeOpen = false;
   Timer? _ticketRenewal;
@@ -402,29 +416,84 @@ class LanDirectory with WidgetsBindingObserver {
         _sharePermissions = const BlindSharePermissions();
       }
     }
+    final rawPairs = <String, LanPeer>{};
     for (final raw in prefs.getStringList(_store) ?? const <String>[]) {
       final p = LanPeer.restore(raw);
-      if (p != null && p.id != d.id) paired[p.id] = p;
+      if (p != null && p.id != d.id) {
+        rawPairs[p.id] = p;
+        if (p._seq != null && p._seq! > _opSeq) _opSeq = p._seq!;
+      }
     }
     for (final raw in prefs.getStringList(_recentStore) ?? const <String>[]) {
       final p = LanPeer.restore(raw);
-      if (p != null && p.id != d.id && !paired.containsKey(p.id)) recent.add(p);
+      if (p != null && p.id != d.id && !rawPairs.containsKey(p.id)) {
+        recent.add(p);
+      }
     }
-    final rawRevoked = prefs.getStringList(_revokedStore) ?? const <String>[];
+    final rawRevoked = <String, _RevokedPeer>{};
     final cutoff = DateTime.now().subtract(_revokedTtl);
     var prunedRevoked = false;
-    for (final raw in rawRevoked) {
+    var repairedPairs = false;
+    for (final raw in prefs.getStringList(_revokedStore) ?? const <String>[]) {
       final r = _RevokedPeer.restore(raw);
-      if (r == null ||
-          r.id == d.id ||
-          paired.containsKey(r.id) ||
-          r.at.isBefore(cutoff)) {
+      if (r == null || r.id == d.id) {
         prunedRevoked = true;
         continue;
       }
-      _revoked[r.id] = r;
+      if (r.seq != null && r.seq! > _opSeq) _opSeq = r.seq!;
+      rawRevoked[r.id] = r;
     }
-    if (prunedRevoked) _saveRevoked();
+    for (final entry in rawPairs.entries) {
+      final id = entry.key;
+      final p = entry.value;
+      final r = rawRevoked[id];
+      if (r == null) {
+        paired[id] = p;
+        continue;
+      }
+      if (r.seq != null && (p._seq == null || r.seq! >= p._seq!)) {
+        // 撤销操作晚于配对记录，禁止恢复旧配对。
+        repairedPairs = true;
+        if (!r.at.isBefore(cutoff)) {
+          _revoked[id] = r;
+        } else {
+          prunedRevoked = true;
+        }
+      } else if (p._seq != null && (r.seq == null || p._seq! > r.seq!)) {
+        // 重新配对晚于旧撤销记录，保留新配对。
+        paired[id] = p;
+        prunedRevoked = true;
+      } else {
+        // 旧版双无序号冲突记录：暂停自动信任，交由用户重新确认。
+        repairedPairs = true;
+        conflictedPairs[id] = p;
+        if (!r.at.isBefore(cutoff)) {
+          _revoked[id] = r;
+        } else {
+          prunedRevoked = true;
+        }
+        if (p.desktop && p.known.isNotEmpty) {
+          recent
+            ..removeWhere((x) => x.id == id)
+            ..insert(0, p);
+          if (recent.length > maxRecent) recent.removeLast();
+        }
+      }
+    }
+    for (final entry in rawRevoked.entries) {
+      if (rawPairs.containsKey(entry.key)) continue;
+      if (entry.value.at.isBefore(cutoff)) {
+        prunedRevoked = true;
+        continue;
+      }
+      _revoked[entry.key] = entry.value;
+    }
+    if (repairedPairs) unawaited(_save());
+    if (prunedRevoked) unawaited(_saveRevoked());
+    if (conflictedPairs.isNotEmpty) {
+      unawaited(_saveRecent());
+      pairConflictsDetected?.call(conflictedPairs.values.toList());
+    }
     WidgetsBinding.instance.addObserver(this);
     _path = watchNetworkPath().listen((_) {
       for (final peer in paired.values) {
@@ -706,15 +775,21 @@ class LanDirectory with WidgetsBindingObserver {
         peer._blindUsage = next;
         if (online && blindError == 'unavailable') blindError = null;
       case 'blind-invite':
-        if (_blindExpiry == null || !canInviteBlind ||
-            e['origin'] != blindOrigin || _blindInvite != null) {
+        final isTemp = e['temporary'] ?? false;
+        final expectedOrigin = isTemp ? _assistOrigin : blindOrigin;
+        final allowed = isTemp ? canInviteAssist : canInviteBlind;
+        if (_blindExpiry == null || !allowed ||
+            e['origin'] != expectedOrigin || _blindInvite != null) {
           return;
         }
-        if ((e['temporary'] ?? false) != _temporary) return;
+        if (isTemp != _temporary) return;
         _blindInvite = BlindInvite.fromEvent(e);
         if (_blindInvite == null) _blindFailed('invalid');
       case 'blind-error':
-        if (!blindEnabled || e['origin'] != blindOrigin) {
+        final originMatch =
+            (blindEnabled && e['origin'] == blindOrigin) ||
+            (_assistOrigin.isNotEmpty && e['origin'] == _assistOrigin);
+        if (!originMatch) {
           return;
         }
         final reason = e['reason'];
@@ -827,10 +902,16 @@ class LanDirectory with WidgetsBindingObserver {
           return;
         }
         question = id;
+        _confirmingSharePerms = temporary
+            ? (e['permissions'] is Map
+                ? BlindSharePermissions.fromJson(e['permissions'])
+                : (e['incoming'] == true ? _sharePermissions : null))
+            : null;
         unawaited(_ask(id, d, e['code'] as String, e['incoming'] == true));
       case 'dismiss':
         if (question == id) {
           question = null;
+          _confirmingSharePerms = null;
           dismiss?.call();
         }
       case 'blind-shared':
@@ -867,6 +948,7 @@ class LanDirectory with WidgetsBindingObserver {
           final viewer = _sharedViewer;
           if (viewer == null || viewer.id != id || viewer.token != e['token']) return;
           _sharedViewer = null;
+          _maybeClearAssistOrigin();
           sharedViewerEnded?.call(viewer.id, viewer.token);
         }
       case 'paired':
@@ -875,6 +957,7 @@ class LanDirectory with WidgetsBindingObserver {
         if (d == null) return;
         final old = seen[d.id];
         d.token = e['token'] as String;
+        d._seq = ++_opSeq;
         d._setBlindRoom(e['blindRoom']);
         if (old != null && old.pin == d.pin) {
           d.trusted = old.trusted || (!blindPairing && _blindExpiry == null);
@@ -885,7 +968,10 @@ class LanDirectory with WidgetsBindingObserver {
         }
         paired[d.id] = d;
         _forgotten.remove(d.id);
-        if (_revoked.remove(d.id) != null) _saveRevoked();
+        conflictedPairs.remove(d.id);
+        pendingUnpairSave.remove(d.id);
+        pendingRevokeSave.remove(d.id);
+        if (_revoked.remove(d.id) != null) unawaited(_saveRevoked());
         removeRecent(d.id);
         unawaited(_profile(d));
         _endBlindPairing();
@@ -901,14 +987,19 @@ class LanDirectory with WidgetsBindingObserver {
         if (peer == null || (e['token'] != null && e['token'] != peer.token)) {
           return;
         }
-        _applyForget(id, remote: true);
+        conflictedPairs.remove(id);
+        pendingUnpairSave.remove(id);
+        pendingRevokeSave.remove(id);
+        _applyForgetMemory(id, remote: true);
+        unawaited(_save());
         peerForgotten?.call(id);
       case 'revoked-done':
         if (id == null) return;
         final cur = _revoked[id];
         if (cur == null || (e['pin'] != null && cur.pin != e['pin'])) return;
         _revoked.remove(id);
-        _saveRevoked();
+        pendingRevokeSave.remove(id);
+        unawaited(_saveRevoked());
         return;
       case 'failed':
         _endBlindPairing();
@@ -977,6 +1068,7 @@ class LanDirectory with WidgetsBindingObserver {
         if (temporary && allow) _confirmedShare = p;
         _bridge?.send({'kind': 'answer', 'id': id, 'allow': allow});
         question = null;
+        _confirmingSharePerms = null;
       }
     }
   }
@@ -1036,11 +1128,32 @@ class LanDirectory with WidgetsBindingObserver {
       'kind': 'blind-share-permissions',
       'sharePermissions': next.toJson(),
     });
+    if (confirmingShare && question != null) {
+      // 确认期间权限范围变化时关闭旧弹窗，要求重新核对确认。
+      final q = question!;
+      question = null;
+      _confirmingSharePerms = null;
+      _bridge?.send({'kind': 'answer', 'id': q, 'allow': false});
+      dismiss?.call();
+    }
     changed();
   }
 
+  void _maybeClearAssistOrigin() {
+    if (_blindExpiry == null &&
+        !blindPairing &&
+        _activeHost == null &&
+        _pendingHost == null &&
+        _sharedViewer == null) {
+      _assistOrigin = '';
+    }
+  }
+
   void releaseSharedViewer(String id, String token) {
-    if (_sharedViewer == (id: id, token: token)) _sharedViewer = null;
+    if (_sharedViewer == (id: id, token: token)) {
+      _sharedViewer = null;
+      _maybeClearAssistOrigin();
+    }
   }
 
   void _clearSharedHost() {
@@ -1049,6 +1162,7 @@ class LanDirectory with WidgetsBindingObserver {
     _pendingHost = null;
     final active = _activeHost;
     _activeHost = null;
+    _maybeClearAssistOrigin();
     if (active != null) sharedHostEnded?.call(active);
   }
 
@@ -1058,6 +1172,7 @@ class LanDirectory with WidgetsBindingObserver {
     _sharedViewer = null;
     if (viewer != null) sharedViewerEnded?.call(viewer.id, viewer.token);
     _endBlindPairing();
+    _assistOrigin = '';
     for (final peer in paired.values) {
       peer._blindUsage = null;
     }
@@ -1070,11 +1185,13 @@ class LanDirectory with WidgetsBindingObserver {
     _blindExpiry = null;
     _blindInvite = null;
     _bridge?.send({'kind': 'blind-invite', 'allow': false, 'temporary': _temporary});
+    _maybeClearAssistOrigin();
   }
 
   void _clearConfirmation() {
     if (confirmingShare && question != null) {
       question = null;
+      _confirmingSharePerms = null;
       dismiss?.call();
     }
     _confirmedShare = null;
@@ -1085,6 +1202,7 @@ class LanDirectory with WidgetsBindingObserver {
     _cancelBlindInvite();
     if (blindPairing) pairing = null;
     blindError = null;
+    _maybeClearAssistOrigin();
   }
 
   void _blindFailed(String reason) {
@@ -1094,39 +1212,61 @@ class LanDirectory with WidgetsBindingObserver {
     if (outgoing) pairingFailed?.call(reason);
   }
 
-  bool showBlindInvite(bool allow, {bool temporary = false}) {
+  /// 页面离开时静默释放未进入确认流程的临时协助邀请。
+  void cancelIdleTemporaryInvite() {
+    if (_closed || !blindInviting || !_temporary || question != null) return;
+    _cancelBlindInvite();
+    scheduleMicrotask(() {
+      if (!_closed) changed();
+    });
+  }
+
+  bool showBlindInvite(bool allow, {bool temporary = false, bool notify = true}) {
     if (_closed) return false;
     if (!allow) {
       _cancelBlindInvite();
     } else {
-      if (!ready || !canInviteBlind || _blindExpiry != null ||
+      final allowed = temporary ? canInviteAssist : canInviteBlind;
+      if (!ready || !allowed || _blindExpiry != null ||
           pairing != null || connecting.isNotEmpty) {
         return false;
       }
       blindError = null;
       _temporary = temporary;
+      if (temporary) _assistOrigin = builtinBlindOrigin();
       _blindExpiry = Timer(Duration(minutes: temporary ? 10 : 5), () {
         _blindFailed('expired');
         changed();
       });
-      _bridge?.send({'kind': 'blind-invite', 'allow': true, 'temporary': temporary});
+      _bridge?.send({
+        'kind': 'blind-invite',
+        'allow': true,
+        'temporary': temporary,
+        if (temporary) 'blindOrigin': _assistOrigin,
+      });
     }
-    changed();
+    if (notify) changed();
     return true;
   }
 
   bool pairBlind(String raw, {bool? temporary}) {
     final invitation = BlindInvite.parse(raw);
-    if (_closed || !ready || !blindEnabled || invitation == null ||
+    if (_closed || !ready || invitation == null ||
         (temporary != null && invitation.temporary != temporary) ||
+        (!invitation.temporary && !blindEnabled) ||
         _blindExpiry != null || pairing != null || connecting.isNotEmpty) {
       return false;
     }
     blindError = null;
     _temporary = invitation.temporary;
+    if (invitation.temporary) _assistOrigin = builtinBlindOrigin();
     pairing = 'blind';
     _bridge?.send({
       'kind': 'blind-pair',
+      if (invitation.temporary) ...{
+        'temporary': true,
+        'blindOrigin': _assistOrigin,
+      },
       if (invitation.code.isNotEmpty)
         'code': invitation.code
       else ...{
@@ -1138,35 +1278,70 @@ class LanDirectory with WidgetsBindingObserver {
     return true;
   }
 
-  void forget(String id) {
-    final p = paired[id];
-    final addresses = p != null
-        ? {?p.address, ...p.known}.toList()
-        : const <String>[];
-    if (p != null) {
-      _revoked.remove(id);
-      _revoked[id] = _RevokedPeer(
+  Future<UnpairResult> forget(String id) async {
+    final p = paired[id] ?? pendingUnpairSave[id];
+    final hadActive = paired.containsKey(id);
+    if (hadActive && p != null) {
+      final addresses = {?p.address, ...p.known}.toList();
+      final rev = _RevokedPeer(
         id: p.id,
         pin: p.pin,
         platform: p.platform,
         room: p._blindRoom ?? '',
         at: DateTime.now(),
+        seq: ++_opSeq,
       );
+      _revoked.remove(id);
+      _revoked[id] = rev;
       while (_revoked.length > _maxRevoked) {
         _revoked.remove(_revoked.keys.first);
       }
-      _saveRevoked();
+      _bridge?.send({
+        'kind': 'forget',
+        'id': id,
+        if (addresses.isNotEmpty) 'addresses': addresses,
+      });
+      _applyForgetMemory(id, remote: false);
+    } else if (conflictedPairs.remove(id) != null) {
+      final localSaved = await _save();
+      final revokeSaved = await _saveRevoked();
+      changed();
+      return UnpairResult(localSaved: localSaved, revokeSaved: revokeSaved);
     }
-    _bridge?.send({
-      'kind': 'forget',
-      'id': id,
-      if (addresses.isNotEmpty) 'addresses': addresses,
-    });
-    _applyForget(id, remote: false);
+    final localSaved = await _save();
+    if (!localSaved) {
+      if (p != null) pendingUnpairSave[id] = p;
+      final revokeSaved = await _saveRevoked();
+      if (!revokeSaved && _revoked[id] != null) {
+        pendingRevokeSave[id] = _revoked[id]!;
+      }
+      changed();
+      return UnpairResult(localSaved: false, revokeSaved: revokeSaved);
+    }
+    pendingUnpairSave.remove(id);
+    final revokeSaved = await _saveRevoked();
+    if (!revokeSaved && _revoked[id] != null) {
+      pendingRevokeSave[id] = _revoked[id]!;
+    } else {
+      pendingRevokeSave.remove(id);
+    }
     changed();
+    return UnpairResult(localSaved: true, revokeSaved: revokeSaved);
   }
 
-  void _applyForget(String id, {required bool remote}) {
+  Future<bool> retryRevokeSave(String id) async {
+    final saved = await _saveRevoked();
+    if (saved) {
+      pendingRevokeSave.remove(id);
+      if (_revoked.isEmpty || pendingRevokeSave.keys.every((k) => !_revoked.containsKey(k))) {
+        pendingRevokeSave.clear();
+      }
+      changed();
+    }
+    return saved;
+  }
+
+  void _applyForgetMemory(String id, {required bool remote}) {
     final p = paired.remove(id);
     // Discovery lists it again if it really is nearby.
     seen.remove(id);
@@ -1183,19 +1358,30 @@ class LanDirectory with WidgetsBindingObserver {
           ..removeWhere((r) => r.id == id)
           ..insert(0, p);
         if (recent.length > maxRecent) recent.removeLast();
-        _saveRecent();
+        unawaited(_saveRecent());
       }
     }
-    unawaited(_save());
   }
 
-  void _saveRevoked() => _prefs.setStringList(_revokedStore, [
-    for (final r in _revoked.values) jsonEncode(r.toJson()),
-  ]).ignore();
+  Future<bool> _saveRevoked() async {
+    try {
+      return await _prefs.setStringList(_revokedStore, [
+        for (final r in _revoked.values) jsonEncode(r.toJson()),
+      ]);
+    } catch (_) {
+      return false;
+    }
+  }
 
-  void _saveRecent() => _prefs.setStringList(_recentStore, [
-    for (final p in recent) jsonEncode(p.remembered),
-  ]).ignore();
+  Future<bool> _saveRecent() async {
+    try {
+      return await _prefs.setStringList(_recentStore, [
+        for (final p in recent) jsonEncode(p.remembered),
+      ]);
+    } catch (_) {
+      return false;
+    }
+  }
 
   void removeRecent(String id) {
     final count = recent.length;
@@ -1241,13 +1427,22 @@ class LanDirectory with WidgetsBindingObserver {
     _bridge?.send({'kind': 'auto', 'id': peer.id, 'allow': !_requireApproval});
   }
 
-  Future<void> _save() async {
-    if (!await _prefs.setStringList(_store, [
-          for (final p in paired.values) jsonEncode(p.saved),
-        ]) &&
-        !_closed) {
-      failed = true;
-      changed();
+  Future<bool> _save() async {
+    try {
+      final ok = await _prefs.setStringList(_store, [
+        for (final p in paired.values) jsonEncode(p.saved),
+      ]);
+      if (!ok && !_closed) {
+        failed = true;
+        changed();
+      }
+      return ok;
+    } catch (_) {
+      if (!_closed) {
+        failed = true;
+        changed();
+      }
+      return false;
     }
   }
 
@@ -1547,6 +1742,13 @@ class LanDirectory with WidgetsBindingObserver {
   }
 }
 
+class UnpairResult {
+  const UnpairResult({required this.localSaved, required this.revokeSaved});
+  final bool localSaved;
+  final bool revokeSaved;
+  bool get ok => localSaved && revokeSaved;
+}
+
 class _RevokedPeer {
   _RevokedPeer({
     required this.id,
@@ -1554,10 +1756,12 @@ class _RevokedPeer {
     required this.platform,
     required this.room,
     required this.at,
+    this.seq,
   });
 
   final String id, pin, platform, room;
   final DateTime at;
+  final int? seq;
 
   static final _idPattern = RegExp(r'^[a-f0-9]{32}$');
   static final _keyPattern = RegExp(r'^[a-f0-9]{64}$');
@@ -1572,6 +1776,7 @@ class _RevokedPeer {
   LanJson toJson() => {
     ...toBridge(),
     'at': at.millisecondsSinceEpoch,
+    'seq': ?seq,
   };
 
   static _RevokedPeer? restore(String raw) {
@@ -1582,6 +1787,7 @@ class _RevokedPeer {
       final platform = data['platform'] as String? ?? '';
       final room = data['blindRoom'] as String? ?? '';
       final at = data['at'];
+      final seq = data['seq'] is int ? data['seq'] as int : null;
       if (id is! String ||
           !_idPattern.hasMatch(id) ||
           pin is! String ||
@@ -1596,6 +1802,7 @@ class _RevokedPeer {
         platform: platform,
         room: room,
         at: DateTime.fromMillisecondsSinceEpoch(at),
+        seq: seq,
       );
     } catch (_) {
       return null;

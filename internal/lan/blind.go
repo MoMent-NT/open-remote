@@ -39,15 +39,21 @@ var errBlindUnavailable = errors.New("跨网连接失败，请确认对方已开
 
 // 跨网站点与配对通道的状态由 node.mu 保护。
 type blindState struct {
-	host       bool
-	origin     string
-	site       *blindsignal.Site
-	ctx        context.Context
-	cancel     context.CancelFunc
-	links      map[string]*blindLink
-	invite     *blindInvitationState
-	share      *oneTimeShare
-	sharePerms SharePermissions
+	host          bool
+	origin        string
+	site          *blindsignal.Site
+	ctx           context.Context
+	cancel        context.CancelFunc
+	assistOrigin  string
+	assistSite    *blindsignal.Site
+	assistCtx     context.Context
+	assistCancel  context.CancelFunc
+	assistInvite  *blindInvitationState
+	assistPending int
+	links         map[string]*blindLink
+	invite        *blindInvitationState
+	share         *oneTimeShare
+	sharePerms    SharePermissions
 }
 
 type blindInvitationState struct {
@@ -223,6 +229,12 @@ func (n *node) configureBlind(origin string) {
 	if b.cancel != nil {
 		b.cancel()
 	}
+	if b.assistInvite != nil {
+		b.assistInvite.cancel()
+	}
+	if b.assistCancel != nil {
+		b.assistCancel()
+	}
 	for _, l := range b.links {
 		l.stop()
 	}
@@ -231,6 +243,7 @@ func (n *node) configureBlind(origin string) {
 	}
 	b.share = nil
 	b.site, b.ctx, b.cancel, b.invite, b.origin = nil, nil, nil, nil, origin
+	b.assistSite, b.assistCtx, b.assistCancel, b.assistInvite, b.assistOrigin, b.assistPending = nil, nil, nil, nil, "", 0
 	n.mu.Unlock()
 	if origin == "" {
 		return
@@ -239,6 +252,75 @@ func (n *node) configureBlind(origin string) {
 	if err != nil || n.startBlind(origin, clients...) != nil {
 		n.blindError(origin, "unavailable")
 	}
+}
+
+func (n *node) ensureAssistSite(origin string) (*blindsignal.Site, context.Context, error) {
+	n.mu.Lock()
+	b := &n.blind
+	if origin == "" {
+		origin = b.origin
+	}
+	if origin == "" {
+		n.mu.Unlock()
+		return nil, nil, errBlindUnavailable
+	}
+	if b.assistSite != nil && b.assistOrigin == origin && b.assistCtx != nil && b.assistCtx.Err() == nil {
+		site, ctx := b.assistSite, b.assistCtx
+		n.mu.Unlock()
+		return site, ctx, nil
+	}
+	reuse := b.site
+	reuseMatches := reuse != nil && b.origin == origin
+	if b.assistCancel != nil {
+		b.assistCancel()
+	}
+	ctx, cancel := context.WithCancel(n.ctx)
+	b.assistCtx, b.assistCancel, b.assistOrigin = ctx, cancel, origin
+	if reuseMatches {
+		b.assistSite = reuse
+		n.mu.Unlock()
+		return reuse, ctx, nil
+	}
+	n.mu.Unlock()
+	clients, err := sig.Clients()
+	if err != nil {
+		n.mu.Lock()
+		if b.assistCtx == ctx {
+			cancel()
+			b.assistCtx, b.assistCancel, b.assistSite, b.assistOrigin = nil, nil, nil, ""
+		}
+		n.mu.Unlock()
+		return nil, nil, err
+	}
+	site, err := blindsignal.NewSite(origin, clients...)
+	if err != nil {
+		n.mu.Lock()
+		if b.assistCtx == ctx {
+			cancel()
+			b.assistCtx, b.assistCancel, b.assistSite, b.assistOrigin = nil, nil, nil, ""
+		}
+		n.mu.Unlock()
+		return nil, nil, err
+	}
+	n.mu.Lock()
+	if b.assistCtx != ctx {
+		n.mu.Unlock()
+		return nil, nil, context.Canceled
+	}
+	b.assistSite = site
+	n.mu.Unlock()
+	return site, ctx, nil
+}
+
+func (n *node) cleanupAssistLocked() {
+	b := &n.blind
+	if b.assistInvite != nil || b.share != nil || b.assistPending > 0 {
+		return
+	}
+	if b.assistCancel != nil {
+		b.assistCancel()
+	}
+	b.assistSite, b.assistCtx, b.assistCancel, b.assistOrigin = nil, nil, nil, ""
 }
 
 func (n *node) startBlind(origin string, clients ...*http.Client) error {
@@ -485,7 +567,11 @@ func (n *node) acceptBlindSession(ctx context.Context, site *blindsignal.Site, p
 
 // blindInviteShow 只允许可见的桌面端主动打开一次性邀请。
 func (n *node) blindInviteShow(allow bool) { n.showBlindCode(allow, false) }
-func (n *node) showBlindCode(allow, temporary bool) {
+func (n *node) showBlindCode(allow, temporary bool, originOverride ...string) {
+	if temporary {
+		n.showAssistCode(allow, originOverride...)
+		return
+	}
 	n.mu.Lock()
 	b := &n.blind
 	if b.invite != nil {
@@ -497,83 +583,159 @@ func (n *node) showBlindCode(allow, temporary bool) {
 		return
 	}
 	site := b.site
-	ttl := blindTicketTTL
-	kind := "pair"
-	if temporary {
-		ttl = 10 * time.Minute
-		kind = "share"
-	}
-	ctx, cancel := context.WithTimeout(b.ctx, ttl)
+	ctx, cancel := context.WithTimeout(b.ctx, blindTicketTTL)
 	inv := &blindInvitationState{ctx: ctx, cancel: cancel, ticket: newBlindKey()}
 	b.invite = inv
 	n.mu.Unlock()
 	ticket := inv.ticket
+	go n.runBlindInvite(inv, site, ctx, cancel, ticket, blindTicketTTL, false)
+}
+
+func (n *node) showAssistCode(allow bool, originOverride ...string) {
+	n.mu.Lock()
+	b := &n.blind
+	if b.assistInvite != nil {
+		b.assistInvite.cancel()
+		b.assistInvite = nil
+	}
+	if !allow || !n.visible || !b.host {
+		n.cleanupAssistLocked()
+		n.mu.Unlock()
+		return
+	}
+	origin := ""
+	if len(originOverride) > 0 && originOverride[0] != "" {
+		origin = originOverride[0]
+	} else {
+		origin = b.origin
+	}
+	if origin == "" {
+		n.cleanupAssistLocked()
+		n.mu.Unlock()
+		return
+	}
+	b.assistPending++
+	n.mu.Unlock()
 	go func() {
-		defer cancel()
-		code, createErr := site.CreateCode(ctx, blindsignal.Invitation{Ticket: ticket, Pin: n.self.Pin, Temporary: temporary})
-		if createErr != nil {
-			n.mu.Lock()
-			current := b.invite == inv
-			if current {
-				b.invite = nil
-			}
+		site, baseCtx, err := n.ensureAssistSite(origin)
+		n.mu.Lock()
+		b.assistPending--
+		if err != nil || !n.visible || !b.host || b.assistSite != site || baseCtx.Err() != nil {
+			n.cleanupAssistLocked()
 			n.mu.Unlock()
-			if current {
-				n.blindError(site.Origin, "unavailable")
+			if err != nil && !errors.Is(err, context.Canceled) {
+				n.blindError(origin, "unavailable")
 			}
 			return
 		}
-		if code != "" {
-			defer func() {
-				cleanup, stop := context.WithTimeout(n.ctx, 4*time.Second)
-				defer stop()
-				_ = site.CancelCode(cleanup, code, ticket)
-			}()
+		if b.assistInvite != nil {
+			b.assistInvite.cancel()
 		}
-		n.mu.Lock()
-		currentInvite := b.invite == inv && ctx.Err() == nil
+		ttl := 10 * time.Minute
+		ctx, cancel := context.WithTimeout(baseCtx, ttl)
+		inv := &blindInvitationState{ctx: ctx, cancel: cancel, ticket: newBlindKey()}
+		b.assistInvite = inv
 		n.mu.Unlock()
-		if !currentInvite {
-			return
-		}
-		e := event{"kind": "blind-invite", "code": code, "temporary": temporary, "origin": site.Origin}
-		if !temporary {
-			e["ticket"] = ticket
-			e["pin"] = n.self.Pin
-		}
-		n.emit(e)
-		err := n.blindStream(ctx, site, blindsignal.Inbox("invite", ticket), true, "", ttl, func(w *wire) error {
-			w.temporary = temporary
-			var h hello
-			if w.read(&h) != nil || !h.Device.valid() || h.Device.ID == n.self.ID || h.Device.Pin != w.pin || h.Kind != kind || !n.spendTicket(h.Ticket) {
-				return errDenied
-			}
-			if old, paired := n.peer(h.Device.ID); paired && old.Pin != w.pin {
-				return errDenied
-			}
-			self := n.self
-			self.Name = "OpenRemote"
-			if w.write(hello{Kind: kind, Device: self, Masked: true}) != nil {
-				return errDenied
-			}
-			return n.confirm(w, self, h.Device, true, true)
-		})
-		n.mu.Lock()
-		current := b.invite == inv
-		if current {
-			b.invite = nil
-		}
-		n.mu.Unlock()
-		if current && err != nil {
-			n.blindError(site.Origin, blindReason(err, ctx))
-		}
+		n.runBlindInvite(inv, site, ctx, cancel, inv.ticket, ttl, true)
 	}()
 }
 
-func (n *node) spendTicket(value string) bool {
+func (n *node) runBlindInvite(inv *blindInvitationState, site *blindsignal.Site, ctx context.Context, cancel context.CancelFunc, ticket string, ttl time.Duration, temporary bool) {
+	b := &n.blind
+	kind := "pair"
+	if temporary {
+		kind = "share"
+	}
+	isCurrent := func() bool {
+		if temporary {
+			return b.assistInvite == inv
+		}
+		return b.invite == inv
+	}
+	clearCurrent := func() bool {
+		current := isCurrent()
+		if current {
+			if temporary {
+				b.assistInvite = nil
+				n.cleanupAssistLocked()
+			} else {
+				b.invite = nil
+			}
+		}
+		return current
+	}
+	defer cancel()
+	code, createErr := site.CreateCode(ctx, blindsignal.Invitation{Ticket: ticket, Pin: n.self.Pin, Temporary: temporary})
+	if createErr != nil {
+		n.mu.Lock()
+		current := clearCurrent()
+		n.mu.Unlock()
+		if current {
+			n.blindError(site.Origin, "unavailable")
+		}
+		return
+	}
+	if code != "" {
+		defer func() {
+			cleanup, stop := context.WithTimeout(n.ctx, 4*time.Second)
+			defer stop()
+			_ = site.CancelCode(cleanup, code, ticket)
+		}()
+	}
+	n.mu.Lock()
+	currentInvite := isCurrent() && ctx.Err() == nil
+	n.mu.Unlock()
+	if !currentInvite {
+		n.mu.Lock()
+		clearCurrent()
+		n.mu.Unlock()
+		return
+	}
+	e := event{"kind": "blind-invite", "code": code, "temporary": temporary, "origin": site.Origin}
+	if !temporary {
+		e["ticket"] = ticket
+		e["pin"] = n.self.Pin
+	}
+	n.emit(e)
+	err := n.blindStream(ctx, site, blindsignal.Inbox("invite", ticket), true, "", ttl, func(w *wire) error {
+		w.temporary = temporary
+		var h hello
+		if w.read(&h) != nil || !h.Device.valid() || h.Device.ID == n.self.ID || h.Device.Pin != w.pin || h.Kind != kind || !n.spendTicket(h.Ticket, temporary) {
+			return errDenied
+		}
+		if old, paired := n.peer(h.Device.ID); paired && old.Pin != w.pin {
+			return errDenied
+		}
+		self := n.self
+		self.Name = "OpenRemote"
+		reply := hello{Kind: kind, Device: self, Masked: true}
+		if temporary {
+			n.mu.Lock()
+			p := n.blind.sharePerms
+			n.mu.Unlock()
+			reply.SharePermissions = &p
+			w.sharePerms = &p
+		}
+		if w.write(reply) != nil {
+			return errDenied
+		}
+		return n.confirm(w, self, h.Device, true, true)
+	})
+	n.mu.Lock()
+	current := clearCurrent()
+	n.mu.Unlock()
+	if current && err != nil {
+		n.blindError(site.Origin, blindReason(err, ctx))
+	}
+}
+
+func (n *node) spendTicket(value string, temporary bool) bool {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	inv := n.blind.invite
+	if temporary {
+		inv = n.blind.assistInvite
+	}
 	if !n.visible || inv == nil || inv.ctx.Err() != nil || inv.ticket == "" || subtle.ConstantTimeCompare([]byte(inv.ticket), []byte(value)) != 1 {
 		return false
 	}
@@ -594,6 +756,40 @@ func blindReason(err error, ctx context.Context) string {
 }
 
 func (n *node) blindPair(cmd command) {
+	isTemp := cmd.Temporary || len(cmd.Code) == 9
+	if isTemp {
+		n.mu.Lock()
+		origin := cmd.BlindOrigin
+		if origin == "" {
+			origin = n.blind.origin
+		}
+		if origin == "" {
+			n.mu.Unlock()
+			n.blindError("", "invalid")
+			return
+		}
+		n.blind.assistPending++
+		n.mu.Unlock()
+		go func() {
+			defer func() {
+				n.mu.Lock()
+				if n.blind.assistPending > 0 {
+					n.blind.assistPending--
+				}
+				n.cleanupAssistLocked()
+				n.mu.Unlock()
+			}()
+			site, ctx, err := n.ensureAssistSite(origin)
+			if err != nil {
+				if !errors.Is(err, context.Canceled) {
+					n.blindError(origin, "unavailable")
+				}
+				return
+			}
+			n.runBlindPair(cmd, site, ctx, origin)
+		}()
+		return
+	}
 	n.mu.Lock()
 	site, ctx, origin := n.blind.site, n.blind.ctx, n.blind.origin
 	n.mu.Unlock()
@@ -601,44 +797,50 @@ func (n *node) blindPair(cmd command) {
 		n.blindError(origin, "invalid")
 		return
 	}
-	go func() {
-		kind := "pair"
-		if cmd.Code != "" {
-			invite, err := site.RedeemCode(ctx, cmd.Code)
-			if err != nil {
-				if ctx.Err() == nil {
-					n.blindError(origin, blindReason(err, ctx))
-				}
-				return
+	go n.runBlindPair(cmd, site, ctx, origin)
+}
+
+func (n *node) runBlindPair(cmd command, site *blindsignal.Site, ctx context.Context, origin string) {
+	kind := "pair"
+	if cmd.Code != "" {
+		invite, err := site.RedeemCode(ctx, cmd.Code)
+		if err != nil {
+			if ctx.Err() == nil {
+				n.blindError(origin, blindReason(err, ctx))
 			}
-			if (len(cmd.Code) == 9) != invite.Temporary {
-				n.blindError(origin, "invalid")
-				return
-			}
-			cmd.Device.Pin, cmd.Ticket = invite.Pin, invite.Ticket
-			if invite.Temporary {
-				kind = "share"
-			}
+			return
 		}
-		if !validKey.MatchString(cmd.Ticket) || !validKey.MatchString(cmd.Device.Pin) || cmd.Device.Pin == n.self.Pin {
+		if (len(cmd.Code) == 9) != invite.Temporary {
 			n.blindError(origin, "invalid")
 			return
 		}
-		err := n.blindStream(ctx, site, blindsignal.Inbox("invite", cmd.Ticket), false, cmd.Device.Pin, blindJoin, func(w *wire) error {
-			w.temporary = kind == "share"
-			if w.write(hello{Kind: kind, Device: n.self, Ticket: cmd.Ticket}) != nil {
-				return errDenied
-			}
-			var h hello
-			if w.read(&h) != nil || h.Kind != kind || !h.Device.valid() || h.Device.ID == n.self.ID || h.Device.Pin != w.pin || !hostPlatform(h.Device.Platform) {
-				return errDenied
-			}
-			return n.confirm(w, n.self, h.Device, false, h.Masked)
-		})
-		if err != nil && ctx.Err() == nil {
-			n.blindError(origin, blindReason(err, ctx))
+		cmd.Device.Pin, cmd.Ticket = invite.Pin, invite.Ticket
+		if invite.Temporary {
+			kind = "share"
 		}
-	}()
+	}
+	if !validKey.MatchString(cmd.Ticket) || !validKey.MatchString(cmd.Device.Pin) || cmd.Device.Pin == n.self.Pin {
+		n.blindError(origin, "invalid")
+		return
+	}
+	err := n.blindStream(ctx, site, blindsignal.Inbox("invite", cmd.Ticket), false, cmd.Device.Pin, blindJoin, func(w *wire) error {
+		w.temporary = kind == "share"
+		if w.write(hello{Kind: kind, Device: n.self, Ticket: cmd.Ticket}) != nil {
+			return errDenied
+		}
+		var h hello
+		if w.read(&h) != nil || h.Kind != kind || !h.Device.valid() || h.Device.ID == n.self.ID || h.Device.Pin != w.pin || !hostPlatform(h.Device.Platform) {
+			return errDenied
+		}
+		if kind == "share" && h.SharePermissions != nil {
+			p := *h.SharePermissions
+			w.sharePerms = &p
+		}
+		return n.confirm(w, n.self, h.Device, false, h.Masked)
+	})
+	if err != nil && ctx.Err() == nil {
+		n.blindError(origin, blindReason(err, ctx))
+	}
 }
 
 // blindICE 从当前站点获取本端会话使用的 ICE 服务。
