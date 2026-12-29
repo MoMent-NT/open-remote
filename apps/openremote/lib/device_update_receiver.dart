@@ -63,8 +63,14 @@ class DeviceUpdateReceiver {
       if (updates.status == UpdateStatus.unavailable ||
           updates.status == UpdateStatus.externalAvailable ||
           release == null ||
-          release.externalOnly ||
-          appVersionBelow(release.version.toString(), job.minimum)) {
+          release.externalOnly) {
+        await fail('unavailable');
+        return;
+      }
+      final releaseVersion = release.tag.startsWith('MF')
+          ? release.tag
+          : release.version.toString();
+      if (appVersionBelow(releaseVersion, job.minimum)) {
         await fail('unavailable');
         return;
       }
@@ -103,7 +109,7 @@ class DeviceUpdateReceiver {
       await client.reportDeviceUpdate(
         job.id,
         'restarting',
-        version: release.version.toString(),
+        version: releaseVersion,
       );
       for (var remaining = 5; remaining > 0; remaining--) {
         if (!authorized()) {

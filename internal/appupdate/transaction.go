@@ -52,6 +52,158 @@ func releaseNumber(v string) (uint64, error) {
 	return 0, fmt.Errorf("invalid release version %q", v)
 }
 
+type parsedReleaseVersion struct {
+	mf                  bool
+	major, minor, patch uint64
+	prerelease          []string
+}
+
+func isASCIIAlnum(b byte) bool {
+	return (b >= '0' && b <= '9') || (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z')
+}
+
+func isDigitsOnly(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func parseReleaseVersion(raw string) (parsedReleaseVersion, error) {
+	if raw == "" || len(raw) > 64 || strings.ContainsAny(raw, "/\\:\x00") {
+		return parsedReleaseVersion{}, fmt.Errorf("invalid release version %q", raw)
+	}
+	if strings.HasPrefix(raw, "v") || strings.HasPrefix(raw, "V") {
+		return parsedReleaseVersion{}, fmt.Errorf("invalid release version %q", raw)
+	}
+	var out parsedReleaseVersion
+	rest := raw
+	if strings.HasPrefix(rest, "MF") {
+		out.mf = true
+		rest = rest[2:]
+	}
+	core := rest
+	if dash := strings.IndexByte(rest, '-'); dash >= 0 {
+		if !out.mf {
+			return parsedReleaseVersion{}, fmt.Errorf("invalid release version %q", raw)
+		}
+		core = rest[:dash]
+		pre := rest[dash+1:]
+		if pre == "" {
+			return parsedReleaseVersion{}, fmt.Errorf("invalid release version %q", raw)
+		}
+		parts := strings.Split(pre, ".")
+		for _, part := range parts {
+			if part == "" {
+				return parsedReleaseVersion{}, fmt.Errorf("invalid release version %q", raw)
+			}
+			for i := 0; i < len(part); i++ {
+				if !isASCIIAlnum(part[i]) {
+					return parsedReleaseVersion{}, fmt.Errorf("invalid release version %q", raw)
+				}
+			}
+			if isDigitsOnly(part) && len(part) > 1 && part[0] == '0' {
+				return parsedReleaseVersion{}, fmt.Errorf("invalid release version %q", raw)
+			}
+		}
+		out.prerelease = parts
+	}
+	fields := strings.Split(core, ".")
+	if len(fields) != 3 {
+		return parsedReleaseVersion{}, fmt.Errorf("invalid release version %q", raw)
+	}
+	var nums [3]uint64
+	for i, field := range fields {
+		value, err := strconv.ParseUint(field, 10, 16)
+		if err != nil || strconv.FormatUint(value, 10) != field {
+			return parsedReleaseVersion{}, fmt.Errorf("invalid release version %q", raw)
+		}
+		nums[i] = value
+	}
+	out.major, out.minor, out.patch = nums[0], nums[1], nums[2]
+	return out, nil
+}
+
+func comparePrereleaseIDs(a, b string) int {
+	aNum := isDigitsOnly(a)
+	bNum := isDigitsOnly(b)
+	switch {
+	case aNum && bNum:
+		if len(a) != len(b) {
+			if len(a) < len(b) {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(a, b)
+	case aNum:
+		return -1
+	case bNum:
+		return 1
+	default:
+		return strings.Compare(a, b)
+	}
+}
+
+func compareReleaseVersions(current, next string) (int, error) {
+	a, err := parseReleaseVersion(current)
+	if err != nil {
+		return 0, err
+	}
+	b, err := parseReleaseVersion(next)
+	if err != nil {
+		return 0, err
+	}
+	if a.mf != b.mf {
+		return 0, fmt.Errorf("release channel mismatch between %q and %q", current, next)
+	}
+	for _, pair := range [][2]uint64{{a.major, b.major}, {a.minor, b.minor}, {a.patch, b.patch}} {
+		if pair[0] < pair[1] {
+			return -1, nil
+		}
+		if pair[0] > pair[1] {
+			return 1, nil
+		}
+	}
+	if len(a.prerelease) == 0 && len(b.prerelease) == 0 {
+		return 0, nil
+	}
+	if len(a.prerelease) == 0 {
+		return 1, nil
+	}
+	if len(b.prerelease) == 0 {
+		return -1, nil
+	}
+	limit := len(a.prerelease)
+	if len(b.prerelease) < limit {
+		limit = len(b.prerelease)
+	}
+	for i := 0; i < limit; i++ {
+		if cmp := comparePrereleaseIDs(a.prerelease[i], b.prerelease[i]); cmp != 0 {
+			return cmp, nil
+		}
+	}
+	if len(a.prerelease) < len(b.prerelease) {
+		return -1, nil
+	}
+	if len(a.prerelease) > len(b.prerelease) {
+		return 1, nil
+	}
+	return 0, nil
+}
+
+func releaseTag(version string) string {
+	if strings.HasPrefix(version, "MF") || strings.HasPrefix(version, "v") {
+		return version
+	}
+	return "v" + version
+}
+
 func matchRelease(sums, digest string) bool {
 	if len(digest) != 64 {
 		return false
@@ -86,7 +238,7 @@ func overlayChecked(root, payload, backup string, verify func(string) error) (fu
 				result = errors.Join(result, os.Remove(m.destination))
 			}
 			if m.previous != "" {
-				result = errors.Join(result, os.Rename(m.previous, m.destination))
+				result = errors.Join(result, renameFile(m.previous, m.destination))
 			}
 		}
 		for i := len(directories) - 1; i >= 0; i-- {
@@ -130,13 +282,13 @@ func overlayChecked(root, payload, backup string, verify func(string) error) (fu
 			if err := os.MkdirAll(filepath.Dir(previous), 0700); err != nil {
 				return err
 			}
-			if err := os.Rename(destination, previous); err != nil {
+			if err := renameFile(destination, previous); err != nil {
 				return err
 			}
 			m.previous = previous
 		}
 		moves = append(moves, m)
-		if err := os.Rename(path, destination); err != nil {
+		if err := renameFile(path, destination); err != nil {
 			return err
 		}
 		moves[len(moves)-1].installed = true

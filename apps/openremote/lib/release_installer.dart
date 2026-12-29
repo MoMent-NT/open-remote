@@ -354,14 +354,19 @@ class ReleaseInstaller {
   Future<Directory> stage(File archive, String checksum, String version) async {
     final executable = await File(Platform.resolvedExecutable)
         .resolveSymbolicLinks();
-    final result = await Process.run(_helper.path, [
-      'app-update',
-      'stage',
-      executable,
-      archive.path,
-      checksum,
-      version,
-    ]);
+    final result = await Process.run(
+      _helper.path,
+      [
+        'app-update',
+        'stage',
+        executable,
+        archive.path,
+        checksum,
+        version,
+      ],
+      stdoutEncoding: utf8,
+      stderrEncoding: utf8,
+    );
     if (result.exitCode != 0) {
       final output = result.stderr.toString();
       throw PlatformException(

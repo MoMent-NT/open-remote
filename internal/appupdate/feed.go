@@ -180,7 +180,7 @@ func feedLists(body []byte, key, version, digest string) bool {
 		return false
 	}
 	for _, release := range feed.Releases {
-		if release.TagName != "v"+version || release.Yanked {
+		if release.TagName != releaseTag(version) || release.Yanked {
 			continue
 		}
 		for _, asset := range release.Assets {

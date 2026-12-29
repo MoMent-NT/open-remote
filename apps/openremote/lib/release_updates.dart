@@ -307,6 +307,9 @@ class ReleaseUpdates extends ChangeNotifier {
     return raw;
   }
 
+  static String _installerVersionForTag(String tag) =>
+      tag.startsWith('MF') ? tag : _stripTagPrefix(tag);
+
   static Version _parseVersion(String raw) =>
       Version.parse(_stripTagPrefix(raw.trim()));
 
@@ -584,7 +587,8 @@ class ReleaseUpdates extends ChangeNotifier {
         if (tag is! String || !_eligibleRelease(entry, tag, build.version)) {
           continue;
         }
-        final externalOnly = entry['external_only'] == true;
+        final externalOnly =
+            entry['external_only'] == true && entry['in_app_update'] != true;
         final package = _packageName;
         String? digest;
         if (package != null && !externalOnly) {
@@ -1031,7 +1035,7 @@ class ReleaseUpdates extends ChangeNotifier {
         final stage = await _installer.stage(
           _archive!,
           _checksum!,
-          selected.version.toString(),
+          _installerVersionForTag(selected.tag),
         );
         if (_disposed) {
           await _remove(stage);
@@ -1134,7 +1138,7 @@ class ReleaseUpdates extends ChangeNotifier {
     try {
       final permission = await _installer.requestAndroidInstall(
         _archive!,
-        _stripTagPrefix(_downloadTag!),
+        _installerVersionForTag(_downloadTag!),
       );
       _setTransfer(
         permission ? UpdateTransfer.permission : UpdateTransfer.confirmation,

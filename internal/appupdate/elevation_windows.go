@@ -165,7 +165,7 @@ func officialChecksum(version, digest string) error {
 	if signedChecksum(context.Background(), &client, feedURLs, feedKey, version, digest) == nil {
 		return nil
 	}
-	return verifyChecksum(context.Background(), &client, "https://github.com/MoMent-NT/open-remote/releases/download/v"+version+"/SHA256SUMS.txt", digest, 500*time.Millisecond)
+	return verifyChecksum(context.Background(), &client, "https://github.com/MoMent-NT/open-remote/releases/download/"+releaseTag(version)+"/SHA256SUMS.txt", digest, 500*time.Millisecond)
 }
 
 func privateArchive(src, dest string) error {
@@ -198,8 +198,7 @@ func elevatedUpdate(args []string) (err error) {
 		return errors.New("invalid elevated update")
 	}
 	archive, digest, version, executable, previous, token := args[0], args[1], args[2], args[3], args[4], args[5]
-	next, err := releaseNumber(version)
-	if err != nil {
+	if _, err := parseReleaseVersion(version); err != nil {
 		return err
 	}
 	root, err := installationRoot(executable)
@@ -276,12 +275,17 @@ func elevatedUpdate(args []string) (err error) {
 	if err = winsvc.Protected(executable); err != nil {
 		return err
 	}
-	current, err := fileVersion(executable)
+	var current string
+	if strings.HasPrefix(version, "MF") {
+		current, err = embeddedAppVersion(machine)
+	} else {
+		current, err = fileVersion(executable)
+	}
 	if err != nil {
 		return err
 	}
-	number, err := releaseNumber(current)
-	if err != nil || next <= number {
+	cmp, err := compareReleaseVersions(current, version)
+	if err != nil || cmp >= 0 {
 		return errors.New("Windows version did not increase")
 	}
 	existing, err := checksum(executable)

@@ -6,26 +6,43 @@
 import 'package:package_info_plus/package_info_plus.dart';
 
 // `-B` denotes a Beta release on the regular `MF` channel (not a `.preview.` build).
-const appVersion = 'MF0.1.2-B';
-const appBuildNumber = '130';
+const appVersion = 'MF0.1.3-B';
+const appBuildNumber = '131';
 
-/// Returns true for fork `MF*` builds distributed via manual GitHub Release
-/// downloads rather than in-place remote self-updates.
-bool isManualDownloadChannelVersion(String version) =>
-    version.trim().toUpperCase().startsWith('MF');
+/// Verbatim marker embedded in `data/app.so` so the Windows in-app updater can
+/// verify the exact `MF*` bundle version even when reusing a prebuilt runner.
+const appVersionMarker = 'OPENREMOTE_RELEASE_VERSION=$appVersion;';
+
+@pragma('vm:never-inline')
+String _keepVersionMarker(String marker) => marker;
+
+String _readEmbeddedAppVersion() {
+  final marker = _keepVersionMarker(appVersionMarker);
+  final eq = marker.indexOf('=');
+  if (eq >= 0 && marker.endsWith(';')) {
+    return marker.substring(eq + 1, marker.length - 1);
+  }
+  return appVersion;
+}
+
+/// Returns true for channels distributed via manual downloads rather than
+/// in-place remote self-updates. `MF*` builds now support in-app and remote
+/// updates on Windows and Android.
+bool isManualDownloadChannelVersion(String version) => false;
 
 /// Reads platform package info and normalizes version/build to [appVersion]
 /// and [appBuildNumber] so both Android and prebuilt Windows runners display
 /// and report the same release version.
 Future<PackageInfo> readAppPackageInfo() async {
   final info = await PackageInfo.fromPlatform();
-  if (info.version == appVersion && info.buildNumber == appBuildNumber) {
+  final normalizedVersion = _readEmbeddedAppVersion();
+  if (info.version == normalizedVersion && info.buildNumber == appBuildNumber) {
     return info;
   }
   return PackageInfo(
     appName: info.appName,
     packageName: info.packageName,
-    version: appVersion,
+    version: normalizedVersion,
     buildNumber: appBuildNumber,
     buildSignature: info.buildSignature,
     installerStore: info.installerStore,

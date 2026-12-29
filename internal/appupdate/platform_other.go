@@ -38,3 +38,5 @@ func checkDestination(path string, directory bool) (bool, error) {
 func relaunchFailure(executable, download string, _ error) error {
 	return relaunch(executable, download, true)
 }
+
+func renameFile(src, dst string) error { return os.Rename(src, dst) }

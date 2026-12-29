@@ -9,10 +9,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
+	"time"
 	"unsafe"
 
 	"github.com/pepedd864/open-remote/internal/winsvc"
@@ -24,6 +27,49 @@ func installationRoot(executable string) (string, error) {
 		return "", errors.New("OpenRemote is not running from an installed Windows bundle")
 	}
 	return filepath.Dir(executable), nil
+}
+
+var embeddedVersionPattern = regexp.MustCompile(`OPENREMOTE_RELEASE_VERSION=(MF(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?);`)
+
+func embeddedAppVersion(root string) (string, error) {
+	file, err := os.Open(filepath.Join(root, "data", "app.so"))
+	if err != nil {
+		return "", err
+	}
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, 256<<20))
+	if err != nil {
+		return "", err
+	}
+	matches := embeddedVersionPattern.FindAllSubmatch(data, -1)
+	unique := make(map[string]struct{}, len(matches))
+	var found string
+	for _, match := range matches {
+		value := string(match[1])
+		unique[value] = struct{}{}
+		found = value
+	}
+	if len(unique) != 1 {
+		return "", errors.New("missing or ambiguous Windows MF bundle version")
+	}
+	return found, nil
+}
+
+func renameFile(src, dst string) error {
+	var err error
+	for attempt := 0; attempt <= 20; attempt++ {
+		err = os.Rename(src, dst)
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, windows.ERROR_SHARING_VIOLATION) && !errors.Is(err, windows.ERROR_ACCESS_DENIED) {
+			return err
+		}
+		if attempt < 20 {
+			time.Sleep(150 * time.Millisecond)
+		}
+	}
+	return err
 }
 
 func validate(executable, payload, version string) error {
@@ -38,7 +84,17 @@ func validate(executable, payload, version string) error {
 		}
 	}
 	info, err := fileVersion(filepath.Join(payload, "OpenRemote.exe"))
-	if err != nil || info != version {
+	if err != nil {
+		return errors.New("the Windows bundle version does not match the selected release")
+	}
+	if strings.HasPrefix(version, "MF") {
+		embedded, err := embeddedAppVersion(payload)
+		if err != nil || embedded != version {
+			return errors.New("the Windows bundle version does not match the selected release")
+		}
+		return nil
+	}
+	if info != version {
 		return errors.New("the Windows bundle version does not match the selected release")
 	}
 	return nil
