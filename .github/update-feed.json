@@ -1,5 +1,23 @@
 [
   {
+    "tag_name": "MF0.1.3-B",
+    "prerelease": false,
+    "draft": false,
+    "external_only": true,
+    "in_app_update": true,
+    "body": "### MF0.1.3-B\n\n- 支持在软件内直接下载、校验并安装新版本（Windows 自动解包验证并重启替换，Android 校验后拉起系统安装器），下载失败时提供「前往发布页」一键兜底（#19）\n- 采用向后兼容的 `in_app_update` 开关：旧版（`MF0.1.2-B` 及以前）仍安全引导至 GitHub Releases，自 `MF0.1.3-B` 起的新版支持软件内直接更新；缺失平台安装包时自动降级为外链\n- Windows 更新器新增 `data/app.so` 版本标记校验、跨渠道防误覆盖隔离、`UTF-8` 路径解码以及文件替换/回滚瞬时锁重试\n- 同步支持 `MF*` 通道在 Windows 端的远端更新能力，并修复 Android 端 `MF*` 版本号校验匹配",
+    "assets": [
+      {
+        "name": "open-remote-windows-x64.zip",
+        "sha256": "a303dfbe0fb65f725626d3b234e7c66c64fe04b2a9dbe8561da406a0e9526cee"
+      },
+      {
+        "name": "open-remote-android.apk",
+        "sha256": "a202fda42e70e23a29dfb293af8d79c23d8d4fc742d2cd0f2394b840f051cf2c"
+      }
+    ]
+  },
+  {
     "tag_name": "MF0.1.2-B",
     "prerelease": false,
     "draft": false,
