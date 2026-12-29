@@ -32,7 +32,7 @@
 OpenRemote 是一款开源远程桌面软件，当前版本提供 Windows 和 Android 客户端。支持局域网免账号直连、内置无账号跨网配对与一次性远程协助（基于无服务器信令与 P2P 直连，无 TURN 中继）；如需中继或账号管理，也可自建服务器。
 
 > [!NOTE]
-> 本仓库基于上游 [pepedd864/open-remote](https://github.com/pepedd864/open-remote)（`Copyright (c) 2026 pepedd864`，GPL-3.0-only，见 [NOTICE](NOTICE)）修改并维护，修改日期 `2026-12-29`，当前发布版本 **`MF0.1.2-B`**（Beta 版）。
+> 本仓库基于上游 [pepedd864/open-remote](https://github.com/pepedd864/open-remote)（`Copyright (c) 2026 pepedd864`，GPL-3.0-only，见 [NOTICE](NOTICE)）修改并维护，修改日期 `2026-12-29`，当前发布版本 **`MF0.1.2-B`**。
 > 主要新增：无账号跨网连接（8 位长期绑定码、设备绑定卡片、双向取消配对同步）、远程协助（9 位一次性临时共享码与权限管理，默认勾选剪贴板和音频）、桌面与移动端跨网界面重组，以及将更新检测与项目链接切换至本仓库。
 > OpenRemote 仍在积极开发，尚未发布 1.0。更新时请尽量让两端保持同一版本。界面支持简体中文和英文。
 
@@ -156,7 +156,7 @@ OpenRemote 是一款开源远程桌面软件，当前版本提供 Windows 和 An
 
 ### 安装
 
-当前发布版本 **`MF0.1.2-B`**（Beta 版），请从 [GitHub Releases](https://github.com/MoMent-NT/open-remote/releases/latest) 下载对应安装包：
+当前发布版本 **`MF0.1.2-B`**，请从 [GitHub Releases](https://github.com/MoMent-NT/open-remote/releases/latest) 下载对应安装包：
 
 - **Windows x64 免安装版**：`open-remote-windows-x64.zip`（解压后运行 `OpenRemote.exe`）
 - **Android arm64-v8a**：`open-remote-android.apk`（当前为 debug 签名）
