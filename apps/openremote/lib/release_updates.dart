@@ -445,8 +445,14 @@ class ReleaseUpdates extends ChangeNotifier {
   bool get supported => canDownload || isIOS || isLinux;
   bool get isManualDownloadChannel =>
       isManualDownloadChannelVersion(installedBuild?.version ?? appVersion);
-  bool get supportsRemoteInstall =>
-      canDownload && !isAndroid && !isLinux && !isManualDownloadChannel;
+  bool get supportsRemoteInstall {
+    final installed = installedBuild?.version ?? appVersion;
+    if (installed.trim().toUpperCase().startsWith('MF') &&
+        _platform != TargetPlatform.windows) {
+      return false;
+    }
+    return canDownload && !isAndroid && !isLinux && !isManualDownloadChannel;
+  }
   bool get previousInstallFailed =>
       (canDownload || isLinux) && _installer.previousInstallFailed;
   Future<PackageInfo> readInstalledBuild() async =>
@@ -587,7 +593,7 @@ class ReleaseUpdates extends ChangeNotifier {
         if (tag is! String || !_eligibleRelease(entry, tag, build.version)) {
           continue;
         }
-        final externalOnly =
+        var externalOnly =
             entry['external_only'] == true && entry['in_app_update'] != true;
         final package = _packageName;
         String? digest;
@@ -599,10 +605,19 @@ class ReleaseUpdates extends ChangeNotifier {
                     .whereType<Map>()
                     .where((asset) => asset['name'] == package)
                     .firstOrNull;
-          if (asset == null) continue;
-          final raw = asset['sha256'];
-          if (signed != null && raw is String && _sha256Pattern.hasMatch(raw)) {
-            digest = raw;
+          if (asset == null) {
+            if (entry['external_only'] == true) {
+              externalOnly = true;
+            } else {
+              continue;
+            }
+          } else {
+            final raw = asset['sha256'];
+            if (signed != null &&
+                raw is String &&
+                _sha256Pattern.hasMatch(raw)) {
+              digest = raw;
+            }
           }
         }
         final candidate = _parseVersion(tag);

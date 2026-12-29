@@ -452,21 +452,50 @@ class _UpdateDialogState extends State<_UpdateDialog>
                                                     ),
                                                   )
                                                 : updates.canInstall
-                                                ? () => unawaited(
-                                                    updates.install(
-                                                      widget.prepareToQuit ??
-                                                          () async {},
-                                                    ),
-                                                  )
+                                                ? () {
+                                                    if (_openPageNotice !=
+                                                        null) {
+                                                      setState(
+                                                        () =>
+                                                            _openPageNotice =
+                                                                null,
+                                                      );
+                                                    }
+                                                    unawaited(
+                                                      updates.install(
+                                                        widget.prepareToQuit ??
+                                                            () async {},
+                                                      ),
+                                                    );
+                                                  }
                                                 : available
-                                                ? () => unawaited(
-                                                    updates.download(),
-                                                  )
+                                                ? () {
+                                                    if (_openPageNotice !=
+                                                        null) {
+                                                      setState(
+                                                        () =>
+                                                            _openPageNotice =
+                                                                null,
+                                                      );
+                                                    }
+                                                    unawaited(
+                                                      updates.download(),
+                                                    );
+                                                  }
                                                 : status ==
                                                       UpdateStatus.checking
                                                 ? null
-                                                : () =>
-                                                      unawaited(updates.check())
+                                                : () {
+                                                    if (_openPageNotice !=
+                                                        null) {
+                                                      setState(
+                                                        () =>
+                                                            _openPageNotice =
+                                                                null,
+                                                      );
+                                                    }
+                                                    unawaited(updates.check());
+                                                  }
                                           : () {
                                               setState(
                                                 () => _downloading = true,
@@ -1169,10 +1198,19 @@ class _UpdatePageState extends State<UpdatePage> {
                   ),
                 );
               } else if (updates.canInstall) {
+                if (_openPageNotice != null) {
+                  setState(() => _openPageNotice = null);
+                }
                 unawaited(updates.install(widget.prepareToQuit));
               } else if (release != null) {
+                if (_openPageNotice != null) {
+                  setState(() => _openPageNotice = null);
+                }
                 unawaited(updates.download());
               } else {
+                if (_openPageNotice != null) {
+                  setState(() => _openPageNotice = null);
+                }
                 unawaited(updates.check());
               }
             },

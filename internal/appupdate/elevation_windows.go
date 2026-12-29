@@ -275,12 +275,9 @@ func elevatedUpdate(args []string) (err error) {
 	if err = winsvc.Protected(executable); err != nil {
 		return err
 	}
-	var current string
-	if strings.HasPrefix(version, "MF") {
-		current, err = embeddedAppVersion(machine)
-	} else {
-		current, err = fileVersion(executable)
-	}
+	current, err := resolveInstalledVersion(machine, func() (string, error) {
+		return fileVersion(executable)
+	})
 	if err != nil {
 		return err
 	}

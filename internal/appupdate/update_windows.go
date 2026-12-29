@@ -31,9 +31,14 @@ func installationRoot(executable string) (string, error) {
 
 var embeddedVersionPattern = regexp.MustCompile(`OPENREMOTE_RELEASE_VERSION=(MF(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?);`)
 
+var errEmbeddedVersionNotFound = errors.New("missing Windows MF bundle version")
+
 func embeddedAppVersion(root string) (string, error) {
 	file, err := os.Open(filepath.Join(root, "data", "app.so"))
 	if err != nil {
+		if os.IsNotExist(err) {
+			return "", errEmbeddedVersionNotFound
+		}
 		return "", err
 	}
 	defer file.Close()
@@ -49,16 +54,30 @@ func embeddedAppVersion(root string) (string, error) {
 		unique[value] = struct{}{}
 		found = value
 	}
-	if len(unique) != 1 {
-		return "", errors.New("missing or ambiguous Windows MF bundle version")
+	if len(unique) == 0 {
+		return "", errEmbeddedVersionNotFound
+	}
+	if len(unique) > 1 {
+		return "", errors.New("ambiguous Windows MF bundle version")
 	}
 	return found, nil
 }
 
-func renameFile(src, dst string) error {
+func resolveInstalledVersion(root string, readFileVersion func() (string, error)) (string, error) {
+	embedded, err := embeddedAppVersion(root)
+	if err == nil {
+		return embedded, nil
+	}
+	if !errors.Is(err, errEmbeddedVersionNotFound) {
+		return "", err
+	}
+	return readFileVersion()
+}
+
+func retryFileOp(op func() error) error {
 	var err error
 	for attempt := 0; attempt <= 20; attempt++ {
-		err = os.Rename(src, dst)
+		err = op()
 		if err == nil {
 			return nil
 		}
@@ -70,6 +89,14 @@ func renameFile(src, dst string) error {
 		}
 	}
 	return err
+}
+
+func renameFile(src, dst string) error {
+	return retryFileOp(func() error { return os.Rename(src, dst) })
+}
+
+func removeFile(path string) error {
+	return retryFileOp(func() error { return os.Remove(path) })
 }
 
 func validate(executable, payload, version string) error {
@@ -93,6 +120,9 @@ func validate(executable, payload, version string) error {
 			return errors.New("the Windows bundle version does not match the selected release")
 		}
 		return nil
+	}
+	if _, err := embeddedAppVersion(payload); !errors.Is(err, errEmbeddedVersionNotFound) {
+		return errors.New("the Windows bundle version does not match the selected release")
 	}
 	if info != version {
 		return errors.New("the Windows bundle version does not match the selected release")

@@ -13,6 +13,7 @@ const appBuildNumber = '131';
 /// verify the exact `MF*` bundle version even when reusing a prebuilt runner.
 const appVersionMarker = 'OPENREMOTE_RELEASE_VERSION=$appVersion;';
 
+@pragma('vm:entry-point')
 @pragma('vm:never-inline')
 String _keepVersionMarker(String marker) => marker;
 

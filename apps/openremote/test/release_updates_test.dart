@@ -2264,6 +2264,21 @@ void main() {
       await androidUpdates.readInstalledBuild();
       expect(androidUpdates.isManualDownloadChannel, isFalse);
       expect(androidUpdates.supportsRemoteInstall, isFalse);
+
+      final macUpdates = ReleaseUpdates(
+        client: MockClient((_) async => http.Response('[]', 200)),
+        platform: TargetPlatform.macOS,
+        installedBuild: () async => PackageInfo(
+          appName: 'OpenRemote',
+          packageName: 'org.openremote.app',
+          version: 'MF0.1.2-B',
+          buildNumber: '130',
+        ),
+      );
+      addTearDown(macUpdates.dispose);
+      await macUpdates.readInstalledBuild();
+      expect(macUpdates.isManualDownloadChannel, isFalse);
+      expect(macUpdates.supportsRemoteInstall, isFalse);
     },
   );
 
@@ -2349,7 +2364,7 @@ void main() {
     bool isPreviewEntry(Map e) =>
         e['prerelease'] == true || isTagPreview(e['tag_name'] as String);
     bool supportsPlatform(Map e, TargetPlatform platform) {
-      if (e['external_only'] == true && e['in_app_update'] != true) return true;
+      if (e['external_only'] == true) return true;
       final assetName = switch (platform) {
         TargetPlatform.macOS => 'open-remote-macos-arm64.zip',
         TargetPlatform.windows => 'open-remote-windows-x64.zip',
@@ -2853,6 +2868,42 @@ void main() {
 
       await updates.check();
       expect(updates.status, UpdateStatus.externalAvailable);
+      expect(updates.release?.externalOnly, isTrue);
+    },
+  );
+
+  test(
+    '#19 MF external_only with in_app_update falls back to externalAvailable when platform asset is missing',
+    () async {
+      final updates = updater(
+        MockClient(
+          (_) async => http.Response.bytes(
+            utf8.encode(
+              jsonEncode([
+                {
+                  'tag_name': 'MF0.1.3-B',
+                  'prerelease': false,
+                  'draft': false,
+                  'external_only': true,
+                  'in_app_update': true,
+                  'assets': [
+                    {'name': 'open-remote-windows-x64.zip'},
+                    {'name': 'open-remote-android.apk'},
+                  ],
+                },
+              ]),
+            ),
+            200,
+          ),
+        ),
+        platform: TargetPlatform.macOS,
+        installedVersion: 'MF0.1.2-B',
+      );
+      addTearDown(updates.dispose);
+
+      await updates.check();
+      expect(updates.status, UpdateStatus.externalAvailable);
+      expect(updates.release?.tag, 'MF0.1.3-B');
       expect(updates.release?.externalOnly, isTrue);
     },
   );

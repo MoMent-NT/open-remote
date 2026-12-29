@@ -235,7 +235,7 @@ func overlayChecked(root, payload, backup string, verify func(string) error) (fu
 		for i := len(moves) - 1; i >= 0; i-- {
 			m := moves[i]
 			if m.installed {
-				result = errors.Join(result, os.Remove(m.destination))
+				result = errors.Join(result, removeFile(m.destination))
 			}
 			if m.previous != "" {
 				result = errors.Join(result, renameFile(m.previous, m.destination))
