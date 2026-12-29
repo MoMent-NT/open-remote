@@ -459,6 +459,34 @@ class S {
     '检测到无法确认先后的旧配对与撤销记录，已暂停自动信任。如需继续使用请重新配对。',
     'Conflicting legacy pairing and revocation records were found. Auto-trust is suspended; pair again to continue.',
   );
+  String get lanConflictRemove => _t('移除记录', 'Remove record');
+  String get lanConflictLater => _t('稍后处理', 'Later');
+  String get lanConflictRemoveTitle =>
+      _t('移除冲突记录', 'Remove conflicting record');
+  String lanConflictRemoveConfirm(String name) => _t(
+    '将移除「$name」在本机的冲突配对记录，重启后不再提示该设备。其他设备和账号中的设备不受影响；若之后仍需连接，请重新配对。',
+    'Remove the conflicting local pairing record for $name? It will no longer prompt after restart. Other devices and account devices are unaffected; pair again if you want to connect later.',
+  );
+  String get lanConflictBarrierSaveFailed => _t(
+    '本机配对记录保存失败，原冲突记录已保留。请重试。',
+    'Saving locally failed; the conflicting record was preserved. Please retry.',
+  );
+  String get lanConflictCleanupSaveFailed => _t(
+    '本机配对记录已移除，但清理旧撤销记录失败。可点击重试，或关闭后在下次启动时自动清理。',
+    'Local pairing record was removed, but clearing the legacy revocation record failed. Retry now, or it will be cleaned up automatically on next restart.',
+  );
+  String lanConflictPairNeedsCode(String name) => _t(
+    '「$name」当前没有可用的局域网地址，请在跨网连接或附近设备中重新配对。',
+    '$name has no reachable LAN address right now. Pair again via cross-network or nearby devices.',
+  );
+  String get lanConflictServiceNotReady => _t(
+    '局域网服务尚未就绪，请稍候再试。',
+    'Local network service is not ready yet. Please try again shortly.',
+  );
+  String get lanConflictPairingBusy => _t(
+    '当前已有配对正在进行，请完成后再试。',
+    'Another pairing is already in progress. Try again once it finishes.',
+  );
   String get lanInviteActiveNotice => _t(
     '当前有进行中的跨网邀请，取消后可发起局域网配对。',
     'A cross-network invitation is active. Cancel it to start LAN pairing.',

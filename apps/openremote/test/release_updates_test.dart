@@ -15,6 +15,7 @@ import 'package:http/testing.dart';
 import 'package:openremote_app/release_installer.dart';
 import 'package:openremote_app/release_updates.dart';
 import 'package:package_info_plus/package_info_plus.dart';
+import 'package:pub_semver/pub_semver.dart';
 
 import 'unsigned_feed.dart';
 
@@ -2297,50 +2298,258 @@ void main() {
     },
   );
 
-  test('#13 仓库更新源将预览版标记为 prerelease，不向默认稳定通道推送', () async {
+  test('#17 仓库更新源仅校验结构与预览版渠道约束，不依赖固定版本号或文案', () async {
     final bytes = await File('../../.github/update-feed.json').readAsBytes();
-    final entries = (jsonDecode(utf8.decode(bytes)) as List).cast<Map>();
-    for (final previewTag in ['MF0.1.1-B.preview.2', 'MF0.1.1-B.preview.1']) {
-      final preview = entries.singleWhere((e) => e['tag_name'] == previewTag);
-      expect(preview['prerelease'], isTrue);
-      expect(preview['draft'], isFalse);
-      expect(preview['external_only'], isTrue);
-      expect(preview['body'], contains('不会推送到常规稳定版更新通道'));
+    final raw = jsonDecode(utf8.decode(bytes));
+    expect(raw is List || raw is Map, isTrue);
+    final rawList = raw is List ? raw : (raw as Map)['releases'];
+    expect(rawList, isA<List>());
+    final entries = (rawList as List).cast<Map>();
+    expect(entries, isNotEmpty);
+
+    final tagPattern = RegExp(
+      r'^(?:v|MF)(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?$',
+    );
+    Version parseTag(String tag) =>
+        Version.parse(tag.replaceFirst(RegExp(r'^(?:MF|v)'), ''));
+    Version? parsePolicyVersion(Object? value) {
+      if (value is! String) return null;
+      final trimmed = value.trim();
+      final normalized =
+          (trimmed.startsWith('v') || trimmed.startsWith('MF'))
+          ? trimmed
+          : 'v$trimmed';
+      return tagPattern.hasMatch(normalized) ? parseTag(normalized) : null;
+    }
+    final yankedVersions = <Version>{
+      if (raw is Map && raw['yanked'] is List)
+        ...(raw['yanked'] as List).map(parsePolicyVersion).whereType<Version>(),
+    };
+    bool isTagPreview(String tag) {
+      final v = parseTag(tag);
+      return tag.startsWith('MF')
+          ? v.preRelease.any((part) => part.toString().toLowerCase() == 'preview')
+          : v.isPreRelease;
+    }
+    bool isPreviewEntry(Map e) =>
+        e['prerelease'] == true || isTagPreview(e['tag_name'] as String);
+    bool supportsPlatform(Map e, TargetPlatform platform) {
+      if (e['external_only'] == true) return true;
+      final assetName = switch (platform) {
+        TargetPlatform.macOS => 'open-remote-macos-arm64.zip',
+        TargetPlatform.windows => 'open-remote-windows-x64.zip',
+        TargetPlatform.android => 'open-remote-android.apk',
+        _ => null,
+      };
+      if (assetName == null) return false;
+      final assets = e['assets'];
+      return assets is List &&
+          assets.whereType<Map>().any((a) => a['name'] == assetName);
     }
 
-    // Default channel: MF0.1.0-B gets MF0.1.1-B stable, MF0.1.1-B stays current.
-    final from010 = updater(
-      MockClient((_) async => http.Response.bytes(bytes, 200)),
+    // Group strictly by channel (MF vs v) and exclude drafts and yanked entries.
+    final byChannel = <String, List<Map>>{'MF': [], 'v': []};
+    for (final e in entries) {
+      if (e['draft'] == true || e['yanked'] == true) continue;
+      final rawTag = e['tag_name'];
+      expect(rawTag, isA<String>());
+      final tag = rawTag as String;
+      expect(tagPattern.hasMatch(tag), isTrue, reason: 'invalid tag: $tag');
+      if (yankedVersions.contains(parseTag(tag))) continue;
+      expect(e['prerelease'], isA<bool>());
+      expect(e['draft'] == null || e['draft'] is bool, isTrue);
+      expect(e['external_only'] == null || e['external_only'] is bool, isTrue);
+      if (isTagPreview(tag)) {
+        expect(
+          e['prerelease'],
+          isTrue,
+          reason: '$tag is a preview/prerelease tag so prerelease must be true',
+        );
+      }
+      final channel = tag.startsWith('MF') ? 'MF' : 'v';
+      byChannel[channel]!.add(e);
+    }
+
+    // Verify channel invariants for MF (and v if present) without mixing channels,
+    // matching a supported platform asset so removing external_only never makes
+    // this test silently skip all updater checks.
+    const candidatePlatforms = [
+      TargetPlatform.macOS,
+      TargetPlatform.windows,
+      TargetPlatform.android,
+    ];
+    final checkedChannels = <String>[];
+    for (final entry in byChannel.entries) {
+      final allChannelEntries = entry.value;
+      if (allChannelEntries.isEmpty) continue;
+      TargetPlatform? chosenPlatform;
+      List<Map> channelEntries = const [];
+      for (final platform in candidatePlatforms) {
+        final supported = [
+          for (final e in allChannelEntries)
+            if (supportsPlatform(e, platform)) e,
+        ];
+        if (supported.any((e) => !isPreviewEntry(e))) {
+          chosenPlatform = platform;
+          channelEntries = supported;
+          break;
+        }
+      }
+      if (chosenPlatform == null) continue;
+      checkedChannels.add(entry.key);
+      final stables = [
+        for (final e in channelEntries)
+          if (!isPreviewEntry(e)) e,
+      ]..sort(
+          (a, b) => parseTag(a['tag_name'] as String)
+              .compareTo(parseTag(b['tag_name'] as String)),
+        );
+      final previews = [
+        for (final e in channelEntries)
+          if (isPreviewEntry(e)) e,
+      ]..sort(
+          (a, b) => parseTag(a['tag_name'] as String)
+              .compareTo(parseTag(b['tag_name'] as String)),
+        );
+      final oldestStableTag = stables.first['tag_name'] as String;
+      final newestStableTag = stables.last['tag_name'] as String;
+
+      final atNewestStable = updater(
+        MockClient((_) async => http.Response.bytes(bytes, 200)),
+        platform: chosenPlatform,
+        installedVersion: newestStableTag,
+        previews: false,
+      );
+      addTearDown(atNewestStable.dispose);
+      await atNewestStable.check();
+      expect(atNewestStable.status, UpdateStatus.current);
+      expect(atNewestStable.release, isNull);
+
+      if (oldestStableTag != newestStableTag) {
+        final fromOldestStable = updater(
+          MockClient((_) async => http.Response.bytes(bytes, 200)),
+          platform: chosenPlatform,
+          installedVersion: oldestStableTag,
+          previews: false,
+        );
+        addTearDown(fromOldestStable.dispose);
+        await fromOldestStable.check();
+        expect(fromOldestStable.release?.tag, newestStableTag);
+        expect(fromOldestStable.release?.isPreview, isFalse);
+      }
+
+      if (previews.isNotEmpty) {
+        final newestPreviewTag = previews.last['tag_name'] as String;
+        if (parseTag(newestPreviewTag) > parseTag(newestStableTag)) {
+          final onPreview = updater(
+            MockClient((_) async => http.Response.bytes(bytes, 200)),
+            platform: chosenPlatform,
+            installedVersion: newestStableTag,
+            previews: true,
+          );
+          addTearDown(onPreview.dispose);
+          await onPreview.check();
+          expect(onPreview.release?.tag, newestPreviewTag);
+          expect(onPreview.release?.isPreview, isTrue);
+        }
+      }
+    }
+    expect(
+      checkedChannels,
+      isNotEmpty,
+      reason: 'at least one channel in .github/update-feed.json must be verified',
+    );
+  });
+
+  test('#17 独立测试清单验证连续预览版与后续稳定版排序及渠道隔离', () async {
+    final twoPreviewsFeed = [
+      {
+        'tag_name': 'v0.5.0',
+        'prerelease': false,
+        'draft': false,
+        'external_only': true,
+      },
+      {
+        'tag_name': 'MF0.1.1-B.preview.2',
+        'prerelease': true,
+        'draft': false,
+        'external_only': true,
+      },
+      {
+        'tag_name': 'MF0.1.1-B.preview.1',
+        'prerelease': true,
+        'draft': false,
+        'external_only': true,
+      },
+      {
+        'tag_name': 'MF0.1.1-B',
+        'prerelease': false,
+        'draft': false,
+        'external_only': true,
+      },
+      {
+        'tag_name': 'MF0.1.0-B',
+        'prerelease': false,
+        'draft': false,
+        'external_only': true,
+      },
+    ];
+    final twoPreviewsBytes = utf8.encode(jsonEncode(twoPreviewsFeed));
+
+    final stableFrom010 = updater(
+      MockClient((_) async => http.Response.bytes(twoPreviewsBytes, 200)),
       installedVersion: 'MF0.1.0-B',
       previews: false,
     );
-    addTearDown(from010.dispose);
-    await from010.check();
-    expect(from010.status, UpdateStatus.externalAvailable);
-    expect(from010.release?.tag, 'MF0.1.1-B');
-    expect(from010.release?.isPreview, isFalse);
+    addTearDown(stableFrom010.dispose);
+    await stableFrom010.check();
+    expect(stableFrom010.release?.tag, 'MF0.1.1-B');
+    expect(stableFrom010.release?.isPreview, isFalse);
 
-    final from011 = updater(
-      MockClient((_) async => http.Response.bytes(bytes, 200)),
+    final stableFrom011 = updater(
+      MockClient((_) async => http.Response.bytes(twoPreviewsBytes, 200)),
       installedVersion: 'MF0.1.1-B',
       previews: false,
     );
-    addTearDown(from011.dispose);
-    await from011.check();
-    expect(from011.status, UpdateStatus.current);
-    expect(from011.release, isNull);
+    addTearDown(stableFrom011.dispose);
+    await stableFrom011.check();
+    expect(stableFrom011.status, UpdateStatus.current);
+    expect(stableFrom011.release, isNull);
 
-    // Preview channel: MF0.1.1-B sees MF0.1.1-B.preview.2.
-    final from011Preview = updater(
-      MockClient((_) async => http.Response.bytes(bytes, 200)),
+    final previewFrom011 = updater(
+      MockClient((_) async => http.Response.bytes(twoPreviewsBytes, 200)),
       installedVersion: 'MF0.1.1-B',
       previews: true,
     );
-    addTearDown(from011Preview.dispose);
-    await from011Preview.check();
-    expect(from011Preview.status, UpdateStatus.externalAvailable);
-    expect(from011Preview.release?.tag, 'MF0.1.1-B.preview.2');
-    expect(from011Preview.release?.isPreview, isTrue);
+    addTearDown(previewFrom011.dispose);
+    await previewFrom011.check();
+    expect(previewFrom011.release?.tag, 'MF0.1.1-B.preview.2');
+    expect(previewFrom011.release?.isPreview, isTrue);
+
+    final withNextStableBytes = utf8.encode(
+      jsonEncode([
+        {
+          'tag_name': 'MF0.1.2-B',
+          'prerelease': false,
+          'draft': false,
+          'external_only': true,
+        },
+        ...twoPreviewsFeed,
+      ]),
+    );
+    for (final installed in ['MF0.1.1-B', 'MF0.1.1-B.preview.2']) {
+      for (final allowPreview in [false, true]) {
+        final next = updater(
+          MockClient((_) async => http.Response.bytes(withNextStableBytes, 200)),
+          installedVersion: installed,
+          previews: allowPreview,
+        );
+        addTearDown(next.dispose);
+        await next.check();
+        expect(next.release?.tag, 'MF0.1.2-B');
+        expect(next.release?.isPreview, isFalse);
+      }
+    }
   });
 
   test('#13 MF 默认渠道屏蔽 prerelease 与 .preview. 标识，预览渠道可见', () async {

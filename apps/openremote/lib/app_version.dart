@@ -5,8 +5,9 @@
 
 import 'package:package_info_plus/package_info_plus.dart';
 
-const appVersion = 'MF0.1.1-B.preview.2';
-const appBuildNumber = '129';
+// `-B` denotes a Beta release on the regular `MF` channel (not a `.preview.` build).
+const appVersion = 'MF0.1.2-B';
+const appBuildNumber = '130';
 
 /// Returns true for fork `MF*` builds distributed via manual GitHub Release
 /// downloads rather than in-place remote self-updates.

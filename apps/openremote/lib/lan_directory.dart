@@ -1131,8 +1131,14 @@ class LanDirectory with WidgetsBindingObserver {
     }
   }
 
-  void pair(LanPeer p) {
-    if (_closed || !ready || pairing != null || p.address == null) return;
+  bool pair(LanPeer p) {
+    if (_closed ||
+        !ready ||
+        _blindExpiry != null ||
+        pairing != null ||
+        p.address == null) {
+      return false;
+    }
     pairing = p.id;
     _bridge?.send({
       'kind': 'pair',
@@ -1142,6 +1148,7 @@ class LanDirectory with WidgetsBindingObserver {
       'routed': _manual.contains(p.address),
     });
     changed();
+    return true;
   }
 
   /// 开关跨网连接。关掉时只停连接，持久化里的信令地址保持不变。
@@ -1343,7 +1350,23 @@ class LanDirectory with WidgetsBindingObserver {
     return true;
   }
 
-  Future<UnpairResult> forget(String id) async {
+  Future<UnpairResult> forget(
+    String id, {
+    bool notifyPeer = true,
+    bool conflictOnly = false,
+  }) async {
+    if (conflictOnly) {
+      if (paired.containsKey(id)) {
+        return const UnpairResult(localSaved: true, revokeSaved: true);
+      }
+      if (!conflictedPairs.containsKey(id) &&
+          !pendingUnpairSave.containsKey(id)) {
+        final revokeSaved = pendingRevokeSave.containsKey(id)
+            ? await retryRevokeSave(id)
+            : true;
+        return UnpairResult(localSaved: true, revokeSaved: revokeSaved);
+      }
+    }
     final p = paired[id] ?? pendingUnpairSave[id] ?? conflictedPairs[id];
     final hadActive = paired.containsKey(id);
     if (hadActive && p != null) {
@@ -1352,11 +1375,11 @@ class LanDirectory with WidgetsBindingObserver {
         id: p.id,
         pin: p.pin,
         platform: p.platform,
-        room: p._blindRoom ?? '',
+        room: notifyPeer ? (p._blindRoom ?? '') : '',
         at: DateTime.now(),
         seq: ++_opSeq,
         localSaved: false,
-        delivered: false,
+        delivered: !notifyPeer,
       );
       _revoked.remove(id);
       _revoked[id] = rev;
@@ -1368,22 +1391,143 @@ class LanDirectory with WidgetsBindingObserver {
         if (evictKey == null) break;
         _revoked.remove(evictKey);
       }
-      _bridge?.send({
-        'kind': 'forget',
-        'id': id,
-        if (addresses.isNotEmpty) 'addresses': addresses,
-      });
+      if (notifyPeer) {
+        _bridge?.send({
+          'kind': 'forget',
+          'id': id,
+          if (addresses.isNotEmpty) 'addresses': addresses,
+        });
+      }
       _applyForgetMemory(id, remote: false);
-    } else if (conflictedPairs.remove(id) != null) {
-      _revoked[id] = _revoked[id]!.copyWith(seq: ++_opSeq);
+    } else if (conflictedPairs.containsKey(id)) {
+      final conflicted = conflictedPairs[id]!;
+      final existingRevoked = _revoked[id];
+      if (!notifyPeer) {
+        final prevPendingRevoke = pendingRevokeSave[id];
+        final barrier = existingRevoked != null
+            ? existingRevoked.copyWith(
+                seq: ++_opSeq,
+                localSaved: false,
+                delivered: true,
+                room: '',
+              )
+            : _RevokedPeer(
+                id: conflicted.id,
+                pin: conflicted.pin,
+                platform: conflicted.platform,
+                room: '',
+                at: DateTime.now(),
+                seq: ++_opSeq,
+                localSaved: false,
+                delivered: true,
+              );
+        _revoked[id] = barrier;
+        final barrierSaved = await _saveRevoked();
+        if (paired.containsKey(id)) {
+          return conflictOnly
+              ? const UnpairResult(localSaved: true, revokeSaved: true)
+              : const UnpairResult(localSaved: false, revokeSaved: true);
+        }
+        if (_revoked[id] != barrier) {
+          return const UnpairResult(localSaved: false, revokeSaved: true);
+        }
+        if (!barrierSaved) {
+          if (existingRevoked != null) {
+            _revoked[id] = existingRevoked;
+          } else {
+            _revoked.remove(id);
+          }
+          if (prevPendingRevoke != null) {
+            pendingRevokeSave[id] = prevPendingRevoke;
+          } else {
+            pendingRevokeSave.remove(id);
+          }
+          if (!_closed) changed();
+          return const UnpairResult(
+            localSaved: false,
+            revokeSaved: false,
+            conflictPreserved: true,
+          );
+        }
+        conflictedPairs.remove(id);
+        if (recent.any((r) => r.id == id)) {
+          recent.removeWhere((r) => r.id == id);
+          unawaited(_saveRecent());
+        }
+        return _persistUnpair(id, conflicted, conflictOnly: conflictOnly);
+      }
+      conflictedPairs.remove(id);
+      if (recent.any((r) => r.id == id)) {
+        recent.removeWhere((r) => r.id == id);
+        unawaited(_saveRecent());
+      }
+      if (existingRevoked != null) {
+        _revoked[id] = existingRevoked.copyWith(
+          seq: ++_opSeq,
+          localSaved: false,
+        );
+      } else if (p != null) {
+        _revoked[id] = _RevokedPeer(
+          id: p.id,
+          pin: p.pin,
+          platform: p.platform,
+          room: p._blindRoom ?? '',
+          at: DateTime.now(),
+          seq: ++_opSeq,
+          localSaved: false,
+          delivered: false,
+        );
+      }
+    } else if (!notifyPeer) {
+      final existingRevoked = _revoked[id];
+      if (existingRevoked != null &&
+          (!existingRevoked.delivered || existingRevoked.room.isNotEmpty)) {
+        final prevPendingRevoke = pendingRevokeSave[id];
+        final barrier = existingRevoked.copyWith(
+          seq: ++_opSeq,
+          localSaved: false,
+          delivered: true,
+          room: '',
+        );
+        _revoked[id] = barrier;
+        final barrierSaved = await _saveRevoked();
+        if (paired.containsKey(id)) {
+          return conflictOnly
+              ? const UnpairResult(localSaved: true, revokeSaved: true)
+              : const UnpairResult(localSaved: false, revokeSaved: true);
+        }
+        if (_revoked[id] != barrier) {
+          return const UnpairResult(localSaved: false, revokeSaved: true);
+        }
+        if (!barrierSaved) {
+          _revoked[id] = existingRevoked;
+          if (prevPendingRevoke != null) {
+            pendingRevokeSave[id] = prevPendingRevoke;
+          } else {
+            pendingRevokeSave.remove(id);
+          }
+          if (!_closed) changed();
+          return const UnpairResult(localSaved: false, revokeSaved: false);
+        }
+      }
     }
-    return _persistUnpair(id, p);
+    return _persistUnpair(id, p, conflictOnly: conflictOnly);
   }
 
-  Future<UnpairResult> _persistUnpair(String id, LanPeer? p) async {
+  Future<UnpairResult> _persistUnpair(
+    String id,
+    LanPeer? p, {
+    bool conflictOnly = false,
+  }) async {
     final seq = _revoked[id]?.seq;
     final localSaved = await _save();
-    if (paired.containsKey(id) || _revoked[id]?.seq != seq) {
+    if (paired.containsKey(id)) {
+      return UnpairResult(
+        localSaved: conflictOnly ? true : localSaved,
+        revokeSaved: true,
+      );
+    }
+    if (_revoked[id]?.seq != seq) {
       return UnpairResult(localSaved: localSaved, revokeSaved: true);
     }
     if (localSaved) {
@@ -1481,7 +1625,17 @@ class LanDirectory with WidgetsBindingObserver {
 
   /// Asks an unpaired computer again. Both sides still compare the numbers.
   /// A public address needs a new code from the host.
-  bool pairAgain(LanPeer p) => addAddresses(p.known, expected: p);
+  bool pairAgain(LanPeer p) {
+    if (_closed ||
+        !ready ||
+        !_foreground ||
+        _blindExpiry != null ||
+        pairing != null ||
+        connecting.isNotEmpty) {
+      return false;
+    }
+    return addAddresses(p.known, expected: p);
+  }
 
   bool retryAddress() {
     final failure = addressFailure;
@@ -1849,9 +2003,14 @@ class LanDirectory with WidgetsBindingObserver {
 }
 
 class UnpairResult {
-  const UnpairResult({required this.localSaved, required this.revokeSaved});
+  const UnpairResult({
+    required this.localSaved,
+    required this.revokeSaved,
+    this.conflictPreserved = false,
+  });
   final bool localSaved;
   final bool revokeSaved;
+  final bool conflictPreserved;
   bool get ok => localSaved && revokeSaved;
 }
 
@@ -1873,11 +2032,16 @@ class _RevokedPeer {
   final bool localSaved;
   final bool delivered;
 
-  _RevokedPeer copyWith({int? seq, bool? localSaved, bool? delivered}) => _RevokedPeer(
+  _RevokedPeer copyWith({
+    String? room,
+    int? seq,
+    bool? localSaved,
+    bool? delivered,
+  }) => _RevokedPeer(
     id: id,
     pin: pin,
     platform: platform,
-    room: room,
+    room: room ?? this.room,
     at: at,
     seq: seq ?? this.seq,
     localSaved: localSaved ?? this.localSaved,
