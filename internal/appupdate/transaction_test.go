@@ -112,3 +112,33 @@ func TestPortableRollback(t *testing.T) {
 		}
 	}
 }
+
+func TestCompareReleaseVersions(t *testing.T) {
+	for _, tc := range []struct {
+		current string
+		next    string
+		want    int
+		wantErr bool
+	}{
+		{"0.1.2", "0.1.10", -1, false},
+		{"MF0.1.2-B", "MF0.1.3-B", -1, false},
+		{"MF0.1.3-B", "MF0.1.2-B", 1, false},
+		{"MF0.1.2-B", "MF0.1.2-B", 0, false},
+		{"MF0.1.2-B", "MF0.1.2-B.preview.1", -1, false},
+		{"MF0.1.2-B.preview.1", "MF0.1.2-B.preview.2", -1, false},
+		{"MF0.1.2-B.preview.2", "MF0.1.3-B", -1, false},
+		{"MF0.1.3-B", "0.1.2", 0, true},
+		{"v0.1.2", "0.1.3", 0, true},
+		{"MF01.2.3-B", "MF0.1.3-B", 0, true},
+		{"MF0.1.2/../", "MF0.1.3-B", 0, true},
+	} {
+		got, err := compareReleaseVersions(tc.current, tc.next)
+		if (err != nil) != tc.wantErr {
+			t.Errorf("compareReleaseVersions(%q, %q) err=%v, wantErr=%t", tc.current, tc.next, err, tc.wantErr)
+			continue
+		}
+		if !tc.wantErr && got != tc.want {
+			t.Errorf("compareReleaseVersions(%q, %q) = %d, want %d", tc.current, tc.next, got, tc.want)
+		}
+	}
+}

@@ -2233,22 +2233,52 @@ void main() {
   );
 
   test(
-    'MF channel builds explicitly mark supportsRemoteInstall as false on Windows',
+    'MF channel builds enable in-app and remote install on Windows only',
     () async {
-      final updates = ReleaseUpdates(
+      final winUpdates = ReleaseUpdates(
         client: MockClient((_) async => http.Response('[]', 200)),
         platform: TargetPlatform.windows,
         installedBuild: () async => PackageInfo(
           appName: 'OpenRemote',
           packageName: 'openremote',
-          version: 'MF0.1.0-B',
-          buildNumber: '126',
+          version: 'MF0.1.2-B',
+          buildNumber: '130',
         ),
       );
-      addTearDown(updates.dispose);
-      await updates.readInstalledBuild();
-      expect(updates.isManualDownloadChannel, isTrue);
-      expect(updates.supportsRemoteInstall, isFalse);
+      addTearDown(winUpdates.dispose);
+      await winUpdates.readInstalledBuild();
+      expect(winUpdates.isManualDownloadChannel, isFalse);
+      expect(winUpdates.supportsRemoteInstall, isTrue);
+
+      final androidUpdates = ReleaseUpdates(
+        client: MockClient((_) async => http.Response('[]', 200)),
+        platform: TargetPlatform.android,
+        installedBuild: () async => PackageInfo(
+          appName: 'OpenRemote',
+          packageName: 'org.openremote.app',
+          version: 'MF0.1.2-B',
+          buildNumber: '130',
+        ),
+      );
+      addTearDown(androidUpdates.dispose);
+      await androidUpdates.readInstalledBuild();
+      expect(androidUpdates.isManualDownloadChannel, isFalse);
+      expect(androidUpdates.supportsRemoteInstall, isFalse);
+
+      final macUpdates = ReleaseUpdates(
+        client: MockClient((_) async => http.Response('[]', 200)),
+        platform: TargetPlatform.macOS,
+        installedBuild: () async => PackageInfo(
+          appName: 'OpenRemote',
+          packageName: 'org.openremote.app',
+          version: 'MF0.1.2-B',
+          buildNumber: '130',
+        ),
+      );
+      addTearDown(macUpdates.dispose);
+      await macUpdates.readInstalledBuild();
+      expect(macUpdates.isManualDownloadChannel, isFalse);
+      expect(macUpdates.supportsRemoteInstall, isFalse);
     },
   );
 
@@ -2359,6 +2389,7 @@ void main() {
       expect(e['prerelease'], isA<bool>());
       expect(e['draft'] == null || e['draft'] is bool, isTrue);
       expect(e['external_only'] == null || e['external_only'] is bool, isTrue);
+      expect(e['in_app_update'] == null || e['in_app_update'] is bool, isTrue);
       if (isTagPreview(tag)) {
         expect(
           e['prerelease'],
@@ -2720,6 +2751,234 @@ void main() {
       expect(updatesNext.status, UpdateStatus.externalAvailable);
       expect(updatesNext.release?.tag, 'MF0.1.2-B');
       expect(updatesNext.release?.isPreview, isFalse);
+    },
+  );
+
+  test(
+    '#19 MF in_app_update enables download and passes full tag on Windows and Android',
+    () async {
+      final root = await Directory.systemTemp.createTemp('mf-in-app-update-');
+      addTearDown(() => root.delete(recursive: true));
+      const payload = 'new package';
+      final digest = sha256.convert(utf8.encode(payload)).toString();
+
+      for (final tc in [
+        (TargetPlatform.windows, 'open-remote-windows-x64.zip'),
+        (TargetPlatform.android, 'open-remote-android.apk'),
+      ]) {
+        final platform = tc.$1;
+        final assetName = tc.$2;
+        final installer = _TestInstaller(
+          platform,
+          Directory('${root.path}/${platform.name}'),
+          expectedPayload: payload,
+          expectedVersion: 'MF0.1.3-B',
+        );
+        final requestedPaths = <String>[];
+        final updates = updater(
+          MockClient((request) async {
+            requestedPaths.add(request.url.path);
+            if (request.url.path.endsWith('update-feed.json')) {
+              return http.Response.bytes(
+                utf8.encode(
+                  jsonEncode([
+                    {
+                      'tag_name': 'MF0.1.3-B',
+                      'prerelease': false,
+                      'draft': false,
+                      'external_only': true,
+                      'in_app_update': true,
+                      'body': 'In-app update notes',
+                      'assets': [
+                        {'name': assetName, 'sha256': digest},
+                      ],
+                    },
+                  ]),
+                ),
+                200,
+              );
+            }
+            if (request.url.path.endsWith('/MF0.1.3-B/SHA256SUMS.txt')) {
+              return http.Response('$digest  $assetName\n', 200);
+            }
+            if (request.url.path.endsWith('/MF0.1.3-B/$assetName')) {
+              return http.Response(payload, 200);
+            }
+            return http.Response('Not found', 404);
+          }),
+          platform: platform,
+          installer: installer,
+          installedVersion: 'MF0.1.2-B',
+        );
+        addTearDown(updates.dispose);
+
+        await updates.check();
+        expect(updates.status, UpdateStatus.available);
+        expect(updates.release?.tag, 'MF0.1.3-B');
+        expect(updates.release?.externalOnly, isFalse);
+
+        await updates.download();
+        expect(
+          requestedPaths.any(
+            (p) => p.endsWith('/MF0.1.3-B/SHA256SUMS.txt'),
+          ),
+          isTrue,
+        );
+        expect(
+          requestedPaths.any((p) => p.endsWith('/MF0.1.3-B/$assetName')),
+          isTrue,
+        );
+        if (platform == TargetPlatform.windows) {
+          expect(updates.transfer, UpdateTransfer.ready);
+          expect(installer.preparations, 1);
+        } else {
+          expect(updates.transfer, UpdateTransfer.permission);
+          expect(installer.androidPrompts, 1);
+        }
+      }
+    },
+  );
+
+  test(
+    '#19 MF external_only without in_app_update remains externalAvailable',
+    () async {
+      final updates = updater(
+        MockClient(
+          (_) async => http.Response.bytes(
+            utf8.encode(
+              jsonEncode([
+                {
+                  'tag_name': 'MF0.1.3-B',
+                  'prerelease': false,
+                  'draft': false,
+                  'external_only': true,
+                  'assets': [
+                    {'name': 'open-remote-windows-x64.zip'},
+                  ],
+                },
+              ]),
+            ),
+            200,
+          ),
+        ),
+        platform: TargetPlatform.windows,
+        installedVersion: 'MF0.1.2-B',
+      );
+      addTearDown(updates.dispose);
+
+      await updates.check();
+      expect(updates.status, UpdateStatus.externalAvailable);
+      expect(updates.release?.externalOnly, isTrue);
+    },
+  );
+
+  test(
+    '#19 MF external_only with in_app_update falls back to externalAvailable when platform asset is missing',
+    () async {
+      final updates = updater(
+        MockClient(
+          (_) async => http.Response.bytes(
+            utf8.encode(
+              jsonEncode([
+                {
+                  'tag_name': 'MF0.1.3-B',
+                  'prerelease': false,
+                  'draft': false,
+                  'external_only': true,
+                  'in_app_update': true,
+                  'assets': [
+                    {'name': 'open-remote-windows-x64.zip'},
+                    {'name': 'open-remote-android.apk'},
+                  ],
+                },
+              ]),
+            ),
+            200,
+          ),
+        ),
+        platform: TargetPlatform.macOS,
+        installedVersion: 'MF0.1.2-B',
+      );
+      addTearDown(updates.dispose);
+
+      await updates.check();
+      expect(updates.status, UpdateStatus.externalAvailable);
+      expect(updates.release?.tag, 'MF0.1.3-B');
+      expect(updates.release?.externalOnly, isTrue);
+    },
+  );
+
+  test(
+    '#19 MF preview entry with in_app_update passes full preview tag to installer',
+    () async {
+      final root = await Directory.systemTemp.createTemp('mf-preview-in-app-');
+      addTearDown(() => root.delete(recursive: true));
+      const payload = 'preview package';
+      final digest = sha256.convert(utf8.encode(payload)).toString();
+
+      for (final tc in [
+        (TargetPlatform.windows, 'open-remote-windows-x64.zip'),
+        (TargetPlatform.android, 'open-remote-android.apk'),
+      ]) {
+        final platform = tc.$1;
+        final assetName = tc.$2;
+        final installer = _TestInstaller(
+          platform,
+          Directory('${root.path}/${platform.name}'),
+          expectedPayload: payload,
+          expectedVersion: 'MF0.1.3-B.preview.1',
+        );
+        final updates = updater(
+          MockClient((request) async {
+            if (request.url.path.endsWith('update-feed.json')) {
+              return http.Response.bytes(
+                utf8.encode(
+                  jsonEncode([
+                    {
+                      'tag_name': 'MF0.1.3-B.preview.1',
+                      'prerelease': true,
+                      'draft': false,
+                      'external_only': true,
+                      'in_app_update': true,
+                      'assets': [
+                        {'name': assetName, 'sha256': digest},
+                      ],
+                    },
+                  ]),
+                ),
+                200,
+              );
+            }
+            if (request.url.path.endsWith(
+              '/MF0.1.3-B.preview.1/SHA256SUMS.txt',
+            )) {
+              return http.Response('$digest  $assetName\n', 200);
+            }
+            if (request.url.path.endsWith('/MF0.1.3-B.preview.1/$assetName')) {
+              return http.Response(payload, 200);
+            }
+            return http.Response('Not found', 404);
+          }),
+          platform: platform,
+          previews: true,
+          installer: installer,
+          installedVersion: 'MF0.1.2-B',
+        );
+        addTearDown(updates.dispose);
+
+        await updates.check();
+        expect(updates.status, UpdateStatus.available);
+        expect(updates.release?.isPreview, isTrue);
+
+        await updates.download();
+        if (platform == TargetPlatform.windows) {
+          expect(updates.transfer, UpdateTransfer.ready);
+          expect(installer.preparations, 1);
+        } else {
+          expect(updates.transfer, UpdateTransfer.permission);
+          expect(installer.androidPrompts, 1);
+        }
+      }
     },
   );
 }

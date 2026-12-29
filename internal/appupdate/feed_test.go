@@ -23,7 +23,7 @@ func TestSignedChecksum(t *testing.T) {
 		t.Fatal(err)
 	}
 	key, digest := base64.StdEncoding.EncodeToString(public), strings.Repeat("ab", 32)
-	payload := `{"serial":1,"releases":[{"tag_name":"v0.4.0","assets":[{"name":"open-remote-windows-x64.zip","sha256":"` + digest + `"},{"name":"open-remote-android.apk","sha256":"` + strings.Repeat("cd", 32) + `"}]},{"tag_name":"v0.3.9","yanked":true,"assets":[{"name":"open-remote-windows-x64.zip","sha256":"` + digest + `"}]}]}`
+	payload := `{"serial":1,"releases":[{"tag_name":"v0.4.0","assets":[{"name":"open-remote-windows-x64.zip","sha256":"` + digest + `"},{"name":"open-remote-android.apk","sha256":"` + strings.Repeat("cd", 32) + `"}]},{"tag_name":"MF0.1.3-B","assets":[{"name":"open-remote-windows-x64.zip","sha256":"` + digest + `"}]},{"tag_name":"v0.3.9","yanked":true,"assets":[{"name":"open-remote-windows-x64.zip","sha256":"` + digest + `"}]}]}`
 	signed, err := json.Marshal(map[string]any{"payload": payload, "signature": ed25519.Sign(private, []byte(payload))})
 	if err != nil {
 		t.Fatal(err)
@@ -44,6 +44,8 @@ func TestSignedChecksum(t *testing.T) {
 		ok                          bool
 	}{
 		{"listed", "/good", "0.4.0", digest, true},
+		{"mf listed", "/good", "MF0.1.3-B", digest, true},
+		{"mf wrong version", "/good", "MF0.1.4-B", digest, false},
 		{"other version", "/good", "0.4.1", digest, false},
 		{"other package", "/good", "0.4.0", strings.Repeat("cd", 32), false},
 		{"withdrawn", "/good", "0.3.9", digest, false},

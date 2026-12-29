@@ -768,6 +768,267 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets(
+    '#19 desktop MF in_app_update downloads in-app and falls back to release page on failure',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      final before = AppState.demoMode;
+      AppState.demoMode = false;
+      addTearDown(() => AppState.demoMode = before);
+      final root = Directory.systemTemp.createTempSync('win-mf-dialog-test-');
+      addTearDown(() => root.deleteSync(recursive: true));
+      const payload = 'windows-zip-bytes';
+      final checksum = sha256.convert(utf8.encode(payload)).toString();
+      var failDownload = true;
+      Uri? opened;
+
+      final installer = _DialogMfInstaller(TargetPlatform.windows, root);
+      final appearance = ORAppearance();
+      final updates = ReleaseUpdates(
+        platform: TargetPlatform.windows,
+        installer: installer,
+        installedBuild: () async => PackageInfo(
+          appName: 'OpenRemote',
+          packageName: 'openremote',
+          version: 'MF0.1.2-B',
+          buildNumber: '130',
+        ),
+        openExternalUrl: (uri) async {
+          opened = uri;
+          return true;
+        },
+        client: UnsignedFeed(
+          MockClient((request) async {
+            if (request.url.path.endsWith('update-feed.json')) {
+              return http.Response.bytes(
+                utf8.encode(
+                  jsonEncode([
+                    {
+                      'tag_name': 'MF0.1.3-B',
+                      'prerelease': false,
+                      'draft': false,
+                      'external_only': true,
+                      'in_app_update': true,
+                      'body': 'Windows MF notes',
+                      'assets': [
+                        {'name': 'open-remote-windows-x64.zip'},
+                      ],
+                    },
+                  ]),
+                ),
+                200,
+              );
+            }
+            if (failDownload) {
+              return http.Response('Internal error', 500);
+            }
+            if (request.url.path.endsWith('SHA256SUMS.txt')) {
+              return http.Response('$checksum  open-remote-windows-x64.zip\n', 200);
+            }
+            return http.Response(payload, 200);
+          }),
+        ),
+      );
+      final state = AppState(appearance: appearance, updates: updates);
+      addTearDown(() {
+        state.dispose();
+        appearance.dispose();
+      });
+
+      await tester.runAsync(() async {
+        await updates.check();
+      });
+      await tester.pumpWidget(
+        MaterialApp(
+          locale: const Locale('zh'),
+          supportedLocales: const [Locale('zh'), Locale('en')],
+          localizationsDelegates: GlobalMaterialLocalizations.delegates,
+          theme: ORTheme.build(brightness: Brightness.light),
+          home: AppScope(
+            state: state,
+            child: Scaffold(
+              body: Builder(
+                builder: (context) => TextButton(
+                  onPressed: () => showUpdateDialog(context),
+                  child: const Text('Show update'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Show update'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.runAsync(() async {
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      });
+      await tester.pumpAndSettle();
+
+      expect(find.widgetWithText(ORButton, '下载更新'), findsOneWidget);
+      await tester.runAsync(() async {
+        await updates.download();
+      });
+      await tester.pumpAndSettle();
+
+      expect(find.widgetWithText(ORButton, '重试'), findsOneWidget);
+      expect(find.widgetWithText(ORButton, '前往发布页'), findsOneWidget);
+      await tester.tap(find.widgetWithText(ORButton, '前往发布页'));
+      await tester.pump();
+      expect(
+        opened,
+        Uri.parse(
+          'https://github.com/MoMent-NT/open-remote/releases/tag/MF0.1.3-B',
+        ),
+      );
+
+      failDownload = false;
+      await tester.runAsync(() async {
+        await updates.download();
+      });
+      await tester.pumpAndSettle();
+      expect(find.widgetWithText(ORButton, '重启更新'), findsOneWidget);
+      expect(installer.stagedVersion, 'MF0.1.3-B');
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    '#19 Android MF in_app_update downloads in-app and falls back to release page on failure',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(390, 844);
+      addTearDown(tester.view.reset);
+      final before = AppState.demoMode;
+      AppState.demoMode = false;
+      addTearDown(() => AppState.demoMode = before);
+      final root = Directory.systemTemp.createTempSync('android-mf-page-test-');
+      addTearDown(() => root.deleteSync(recursive: true));
+      const payload = 'android-apk-bytes';
+      final checksum = sha256.convert(utf8.encode(payload)).toString();
+      var failDownload = true;
+      Uri? opened;
+
+      final installer = _DialogMfInstaller(TargetPlatform.android, root);
+      final updates = ReleaseUpdates(
+        platform: TargetPlatform.android,
+        installer: installer,
+        installedBuild: () async => PackageInfo(
+          appName: 'OpenRemote',
+          packageName: 'org.openremote.app',
+          version: 'MF0.1.2-B',
+          buildNumber: '130',
+        ),
+        openExternalUrl: (uri) async {
+          opened = uri;
+          return true;
+        },
+        client: UnsignedFeed(
+          MockClient((request) async {
+            if (request.url.path.endsWith('update-feed.json')) {
+              return http.Response.bytes(
+                utf8.encode(
+                  jsonEncode([
+                    {
+                      'tag_name': 'MF0.1.3-B',
+                      'prerelease': false,
+                      'draft': false,
+                      'external_only': true,
+                      'in_app_update': true,
+                      'body': 'Android MF notes',
+                      'assets': [
+                        {'name': 'open-remote-android.apk'},
+                      ],
+                    },
+                  ]),
+                ),
+                200,
+              );
+            }
+            if (failDownload) {
+              return http.Response('Internal error', 500);
+            }
+            if (request.url.path.endsWith('SHA256SUMS.txt')) {
+              return http.Response('$checksum  open-remote-android.apk\n', 200);
+            }
+            return http.Response(payload, 200);
+          }),
+        ),
+      );
+      addTearDown(updates.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          locale: const Locale('zh'),
+          supportedLocales: const [Locale('zh'), Locale('en')],
+          localizationsDelegates: GlobalMaterialLocalizations.delegates,
+          theme: ORTheme.build(brightness: Brightness.light),
+          home: UpdatePage(updates: updates, prepareToQuit: () async {}),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.widgetWithText(ORButton, '下载更新'), findsOneWidget);
+      await tester.runAsync(() async {
+        await updates.download();
+      });
+      await tester.pumpAndSettle();
+
+      expect(find.widgetWithText(ORButton, '重试'), findsOneWidget);
+      expect(find.widgetWithText(ORButton, '前往发布页'), findsOneWidget);
+      await tester.tap(find.widgetWithText(ORButton, '前往发布页'));
+      await tester.pump();
+      expect(
+        opened,
+        Uri.parse(
+          'https://github.com/MoMent-NT/open-remote/releases/tag/MF0.1.3-B',
+        ),
+      );
+
+      failDownload = false;
+      await tester.runAsync(() async {
+        await updates.download();
+      });
+      await tester.pumpAndSettle();
+      expect(find.widgetWithText(ORButton, '继续安装'), findsOneWidget);
+      expect(installer.androidVersion, 'MF0.1.3-B');
+      expect(tester.takeException(), isNull);
+    },
+  );
+}
+
+class _DialogMfInstaller extends ReleaseInstaller {
+  _DialogMfInstaller(super.platform, this.root);
+
+  final Directory root;
+  String? stagedVersion;
+  String? androidVersion;
+
+  Directory get cacheDir => Directory('${root.path}/openremote-update-cache');
+
+  @override
+  Future<Directory> downloadDirectory() async {
+    cacheDir.createSync(recursive: true);
+    return cacheDir;
+  }
+
+  @override
+  Future<Directory?> existingDownloadDirectory() async =>
+      cacheDir.existsSync() ? cacheDir : null;
+
+  @override
+  Future<Directory> stage(File archive, String checksum, String version) async {
+    stagedVersion = version;
+    return root.createTempSync('stage-');
+  }
+
+  @override
+  Future<bool> requestAndroidInstall(File archive, String version) async {
+    androidVersion = version;
+    return false;
+  }
 }
 
 class _DialogLinuxInstaller extends ReleaseInstaller {

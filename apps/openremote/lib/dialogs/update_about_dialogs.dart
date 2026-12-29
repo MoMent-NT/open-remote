@@ -370,7 +370,7 @@ class _UpdateDialogState extends State<_UpdateDialog>
                                     ),
                                   ),
                                 ),
-                              if (external && _openPageNotice != null)
+                              if (_openPageNotice != null)
                                 Padding(
                                   padding: const EdgeInsets.only(
                                     bottom: ORSpace.sm,
@@ -393,6 +393,28 @@ class _UpdateDialogState extends State<_UpdateDialog>
                                     size: ORButtonSize.small,
                                     onPressed: () => Navigator.pop(context),
                                   ),
+                                  if (updates != null &&
+                                      !external &&
+                                      available &&
+                                      updates.transfer == UpdateTransfer.failed)
+                                    ORButton(
+                                      label: s.openReleasePage,
+                                      variant: ORButtonVariant.secondary,
+                                      size: ORButtonSize.small,
+                                      onPressed: () => unawaited(
+                                        _openReleasePage(
+                                          context,
+                                          updates,
+                                          onFallbackNotice: (msg) {
+                                            if (mounted) {
+                                              setState(
+                                                () => _openPageNotice = msg,
+                                              );
+                                            }
+                                          },
+                                        ),
+                                      ),
+                                    ),
                                   if (updates == null || updates.supported)
                                     ORButton(
                                       label: updates == null
@@ -406,7 +428,10 @@ class _UpdateDialogState extends State<_UpdateDialog>
                                                 ? s.openDownloadFolder
                                                 : s.restartUpdate
                                           : available
-                                          ? s.updateDownload
+                                          ? updates.transfer ==
+                                                    UpdateTransfer.failed
+                                                ? s.retry
+                                                : s.updateDownload
                                           : s.checkUpdate,
                                       size: ORButtonSize.small,
                                       onPressed: updates != null
@@ -427,21 +452,50 @@ class _UpdateDialogState extends State<_UpdateDialog>
                                                     ),
                                                   )
                                                 : updates.canInstall
-                                                ? () => unawaited(
-                                                    updates.install(
-                                                      widget.prepareToQuit ??
-                                                          () async {},
-                                                    ),
-                                                  )
+                                                ? () {
+                                                    if (_openPageNotice !=
+                                                        null) {
+                                                      setState(
+                                                        () =>
+                                                            _openPageNotice =
+                                                                null,
+                                                      );
+                                                    }
+                                                    unawaited(
+                                                      updates.install(
+                                                        widget.prepareToQuit ??
+                                                            () async {},
+                                                      ),
+                                                    );
+                                                  }
                                                 : available
-                                                ? () => unawaited(
-                                                    updates.download(),
-                                                  )
+                                                ? () {
+                                                    if (_openPageNotice !=
+                                                        null) {
+                                                      setState(
+                                                        () =>
+                                                            _openPageNotice =
+                                                                null,
+                                                      );
+                                                    }
+                                                    unawaited(
+                                                      updates.download(),
+                                                    );
+                                                  }
                                                 : status ==
                                                       UpdateStatus.checking
                                                 ? null
-                                                : () =>
-                                                      unawaited(updates.check())
+                                                : () {
+                                                    if (_openPageNotice !=
+                                                        null) {
+                                                      setState(
+                                                        () =>
+                                                            _openPageNotice =
+                                                                null,
+                                                      );
+                                                    }
+                                                    unawaited(updates.check());
+                                                  }
                                           : () {
                                               setState(
                                                 () => _downloading = true,
@@ -1082,7 +1136,7 @@ class _UpdatePageState extends State<UpdatePage> {
                   style: t.body.copyWith(height: 1.55),
                 ),
               ],
-              if (external && _openPageNotice != null) ...[
+              if (_openPageNotice != null) ...[
                 const SizedBox(height: ORSpace.md),
                 Text(
                   _openPageNotice!,
@@ -1144,14 +1198,41 @@ class _UpdatePageState extends State<UpdatePage> {
                   ),
                 );
               } else if (updates.canInstall) {
+                if (_openPageNotice != null) {
+                  setState(() => _openPageNotice = null);
+                }
                 unawaited(updates.install(widget.prepareToQuit));
               } else if (release != null) {
+                if (_openPageNotice != null) {
+                  setState(() => _openPageNotice = null);
+                }
                 unawaited(updates.download());
               } else {
+                if (_openPageNotice != null) {
+                  setState(() => _openPageNotice = null);
+                }
                 unawaited(updates.check());
               }
             },
           ),
+          if (!external &&
+              available &&
+              updates.transfer == UpdateTransfer.failed) ...[
+            const SizedBox(height: ORSpace.sm),
+            ORButton(
+              label: s.openReleasePage,
+              variant: ORButtonVariant.secondary,
+              onPressed: () => unawaited(
+                _openReleasePage(
+                  context,
+                  updates,
+                  onFallbackNotice: (msg) {
+                    if (mounted) setState(() => _openPageNotice = msg);
+                  },
+                ),
+              ),
+            ),
+          ],
         ],
         if (widget.policyNotice && !updates.updateRequired)
           TextButton(
