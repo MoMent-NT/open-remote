@@ -200,8 +200,12 @@ export default {
     if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
       return json({ error: "upgrade_required" }, 426);
     }
+    const rawSlot = request.headers.get("X-OpenRemote-Slot");
+    const slot = rawSlot === "0" || rawSlot === "1" ? rawSlot : undefined;
+    const roomHeaders: Record<string, string> = { Upgrade: "websocket" };
+    if (slot) roomHeaders["X-OpenRemote-Slot"] = slot;
     return env.ROOMS.getByName(room[1]).fetch("https://room.internal/", {
-      headers: { Upgrade: "websocket" },
+      headers: roomHeaders,
     });
   },
 } satisfies ExportedHandler<Env>;

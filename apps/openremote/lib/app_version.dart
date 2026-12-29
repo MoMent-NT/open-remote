@@ -5,8 +5,8 @@
 
 import 'package:package_info_plus/package_info_plus.dart';
 
-const appVersion = 'MF0.1.1-B';
-const appBuildNumber = '127';
+const appVersion = 'MF0.1.1-B.preview.1';
+const appBuildNumber = '128';
 
 /// Returns true for fork `MF*` builds distributed via manual GitHub Release
 /// downloads rather than in-place remote self-updates.

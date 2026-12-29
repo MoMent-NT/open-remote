@@ -99,6 +99,7 @@ type command struct {
 	Addresses []string                  `json:"addresses,omitempty"`
 	ID        string                    `json:"id"`
 	Allow     bool                      `json:"allow"`
+	Online    bool                      `json:"online"`
 	Routed    bool                      `json:"routed"`
 	Public    bool                      `json:"public"`
 	Code      string                    `json:"code"`
@@ -116,9 +117,11 @@ type identity struct {
 }
 type revokedPeer struct {
 	RevokedPeer
-	ctx    context.Context
-	cancel context.CancelFunc
-	active bool // whether blindRevoke goroutine is currently attached for current blind session
+	ctx       context.Context
+	cancel    context.CancelFunc
+	runCtx    context.Context    // identity of the current blindRevoke goroutine
+	runCancel context.CancelFunc // cancels only the current blindRevoke goroutine
+	active    bool               // whether blindRevoke goroutine is currently attached for current blind session
 }
 type node struct {
 	replies    map[string]chan json.RawMessage
@@ -1079,6 +1082,11 @@ func run(parent context.Context, in io.Reader, out io.Writer, allowHost bool) er
 			return nil
 		case "resume":
 			go local.ensureAlive()
+			n.refreshBlind(false)
+		case "blind-refresh":
+			n.refreshBlind(false)
+		case "network-changed":
+			n.networkChanged(cmd.Online)
 		case "occupancy":
 			n.reportUsage(cmd.Operation)
 		case "visible":

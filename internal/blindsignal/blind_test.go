@@ -398,3 +398,57 @@ func TestSiteRefusesAnUnauthorizedRoom(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestJoinSlotHeaderAndCloseIdleConnections(t *testing.T) {
+	var nilSite *Site
+	nilSite.CloseIdleConnections()
+
+	seen := make(chan string, 4)
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		seen <- req.Header.Get("X-OpenRemote-Slot")
+		conn, err := websocket.Accept(w, req, nil)
+		if err != nil {
+			return
+		}
+		_ = conn.Write(context.Background(), websocket.MessageText, []byte(`{"type":"peer_ready"}`))
+		time.Sleep(time.Second)
+	}))
+	defer server.Close()
+
+	site := siteFor(t, server)
+	site.CloseIdleConnections()
+	for _, tc := range []struct{ in, want string }{
+		{"0", "0"},
+		{"1", "1"},
+		{"", ""},
+		{"2", ""},
+	} {
+		c, err := site.JoinSlot(t.Context(), Room("session", "a", "b"), tc.in)
+		if err != nil {
+			t.Fatalf("slot %q: %v", tc.in, err)
+		}
+		c.Close()
+		if got := <-seen; got != tc.want {
+			t.Fatalf("slot %q: header=%q want=%q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestStreamPingLiveAndClosed(t *testing.T) {
+	_, server := newRelay(t)
+	a, b := joinPair(t, t.Context(), server, Room("presence", "a", "b"))
+	pinger, ok := a.(interface{ Ping(context.Context) error })
+	if !ok {
+		t.Fatal("stream does not implement Ping")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	if err := pinger.Ping(ctx); err != nil {
+		t.Fatalf("ping live stream failed: %v", err)
+	}
+	a.Close()
+	b.Close()
+	if err := pinger.Ping(ctx); !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("ping closed stream: want net.ErrClosed, got %v", err)
+	}
+}

@@ -1152,6 +1152,100 @@ void main() {
     expect(lan.paired.containsKey(_host.id), isTrue);
     lan.dispose();
   });
+
+  test('网络切换通知 Go 核心并保留跨网开关状态（Wi-Fi 切流量）', () async {
+    await seed({'lan.blindEnabled.v1': true, 'lan.blindOrigin.v1': _origin});
+    final net = StreamController<bool>.broadcast();
+    addTearDown(net.close);
+    bridge = _Bridge();
+    final lan = LanDirectory(
+      () {},
+      startBridge: (_, _) async => bridge,
+      networkPath: () => net.stream,
+    );
+    addTearDown(lan.dispose);
+    await lan.start(prefs, LocalDevice(id: 'd' * 32, name: 'Me', platform: 'android'));
+    lan.origin = 'http://127.0.0.1:4567';
+    paired(lan);
+    final peer = lan.paired[_host.id]!;
+    lan.receive({
+      'kind': 'seen',
+      'device': _host.identity,
+      'address': '192.168.1.10:42000',
+      'trusted': true,
+      'usage': '',
+    });
+    lan.receive(presence(online: true));
+    expect(peer.lanOnline, isTrue);
+    expect(peer.blindOnline, isTrue);
+    expect(peer.viaBlind, isFalse);
+
+    bridge.commands.clear();
+    net.add(false);
+    await Future<void>.delayed(Duration.zero);
+    expect(peer.lanOnline, isFalse);
+    expect(bridge.commands, contains(equals({'kind': 'network-changed', 'online': false})));
+
+    net.add(true);
+    await Future<void>.delayed(Duration.zero);
+    expect(bridge.commands, contains(equals({'kind': 'network-changed', 'online': true})));
+    lan.receive(presence(online: false));
+    expect(peer.online, isFalse);
+    lan.receive(presence(online: true));
+    expect(peer.lanOnline, isFalse);
+    expect(peer.blindOnline, isTrue);
+    expect(peer.viaBlind, isTrue);
+    expect(peer.online, isTrue);
+
+    // 直接切换网络（不先触发 false）同样转发 network-changed。
+    bridge.commands.clear();
+    lan.receive({
+      'kind': 'seen',
+      'device': _host.identity,
+      'address': '192.168.1.10:42000',
+      'trusted': true,
+      'usage': '',
+    });
+    expect(peer.lanOnline, isTrue);
+    net.add(true);
+    await Future<void>.delayed(Duration.zero);
+    expect(peer.lanOnline, isFalse);
+    expect(bridge.commands, contains(equals({'kind': 'network-changed', 'online': true})));
+
+    // 手动刷新即使在局域网搜索进行中也会发送 blind-refresh。
+    bridge.commands.clear();
+    lan.refresh();
+    expect(bridge.commands, contains(equals(const {'kind': 'blind-refresh'})));
+  });
+
+  test('跨网关闭时网络切换不会开启跨网开关也不发送 blind-refresh', () async {
+    await seed({'lan.blindEnabled.v1': false, 'lan.blindOrigin.v1': _origin});
+    final net = StreamController<bool>.broadcast();
+    addTearDown(net.close);
+    bridge = _Bridge();
+    final lan = LanDirectory(
+      () {},
+      startBridge: (_, _) async => bridge,
+      networkPath: () => net.stream,
+    );
+    addTearDown(lan.dispose);
+    await lan.start(prefs, LocalDevice(id: 'd' * 32, name: 'Me', platform: 'android'));
+    lan.origin = 'http://127.0.0.1:4567';
+    expect(lan.blindEnabled, isFalse);
+
+    bridge.commands.clear();
+    net.add(true);
+    await Future<void>.delayed(Duration.zero);
+    expect(lan.blindEnabled, isFalse);
+    expect(bridge.commands, contains(equals({'kind': 'network-changed', 'online': true})));
+
+    bridge.commands.clear();
+    lan.refresh();
+    expect(
+      bridge.commands.where((c) => c['kind'] == 'blind-refresh'),
+      isEmpty,
+    );
+  });
 }
 
 class _FailingPrefs implements SharedPreferences {

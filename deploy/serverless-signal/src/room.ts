@@ -18,6 +18,7 @@ const CLOSE_INTERNAL = 1011;
 // 记录房间已经主动关掉的连接，避免它的后续事件牵连新会话
 interface Attachment {
   dead: boolean;
+  slot?: "0" | "1";
 }
 
 export class SignalRoom extends DurableObject<Env> {
@@ -25,12 +26,32 @@ export class SignalRoom extends DurableObject<Env> {
     if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
       return Response.json({ error: "upgrade_required" }, { status: 426 });
     }
+    const rawSlot = request.headers.get("X-OpenRemote-Slot");
+    const slot = rawSlot === "0" || rawSlot === "1" ? rawSlot : undefined;
+    if (slot) {
+      const existing = this.live().find((ws) => this.slotOf(ws) === slot);
+      if (existing) {
+        try {
+          existing.send(PEER_LEFT);
+        } catch {
+          // 旧连接已不可写时直接清理
+        }
+        this.leave(existing, CLOSE_PEER_LEFT, "peer_replaced");
+      }
+    }
     if (this.live().length >= MAX_PEERS) {
       return Response.json({ error: "room_full" }, { status: 429, headers: { "Retry-After": "60" } });
     }
 
     const pair = new WebSocketPair();
     this.ctx.acceptWebSocket(pair[1]);
+    if (slot) {
+      try {
+        pair[1].serializeAttachment({ dead: false, slot } satisfies Attachment);
+      } catch {
+        // 连接已消失时无需记录槽位
+      }
+    }
     const peers = this.live();
     if (peers.length === MAX_PEERS) {
       try {
@@ -61,8 +82,15 @@ export class SignalRoom extends DurableObject<Env> {
     }
   }
 
-  webSocketClose(ws: WebSocket): void {
-    if (!this.isCurrent(ws)) return;
+  webSocketClose(ws: WebSocket, code: number, reason: string): void {
+    if (!this.isCurrent(ws)) {
+      try {
+        ws.close(code, reason);
+      } catch {
+        // 连接已关闭时无需再关
+      }
+      return;
+    }
     this.leave(ws, CLOSE_PEER_LEFT, "peer_left");
   }
 
@@ -85,6 +113,15 @@ export class SignalRoom extends DurableObject<Env> {
       attachment = null;
     }
     return attachment?.dead !== true;
+  }
+
+  private slotOf(ws: WebSocket): "0" | "1" | undefined {
+    try {
+      const attachment = ws.deserializeAttachment() as Attachment | null;
+      return attachment?.slot === "0" || attachment?.slot === "1" ? attachment.slot : undefined;
+    } catch {
+      return undefined;
+    }
   }
 
   // 一侧离开或出错：先通知其余连接，再全部关闭

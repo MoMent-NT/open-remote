@@ -141,11 +141,15 @@ type stream struct {
 }
 
 // dial 依次尝试每个客户端。站点给出明确答复后不再换客户端。
-func (s *Site) dial(ctx context.Context, endpoint string) (*websocket.Conn, error) {
+func (s *Site) dial(ctx context.Context, endpoint, slot string) (*websocket.Conn, error) {
+	headers := auth(s.roomToken)
+	if slot == "0" || slot == "1" {
+		headers.Set("X-OpenRemote-Slot", slot)
+	}
 	var last error = ErrSite
 	for _, client := range s.clients {
 		attempt, stop := context.WithTimeout(ctx, 10*time.Second)
-		ws, response, err := websocket.Dial(attempt, endpoint, &websocket.DialOptions{HTTPClient: client, HTTPHeader: auth(s.roomToken)})
+		ws, response, err := websocket.Dial(attempt, endpoint, &websocket.DialOptions{HTTPClient: client, HTTPHeader: headers})
 		stop()
 		if err == nil {
 			return ws, nil
@@ -161,6 +165,7 @@ func (s *Site) dial(ctx context.Context, endpoint string) (*websocket.Conn, erro
 				return nil, ErrRefused
 			}
 		}
+		client.CloseIdleConnections()
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
@@ -171,11 +176,16 @@ func (s *Site) dial(ctx context.Context, endpoint string) (*websocket.Conn, erro
 
 // Join 进入房间，对端到齐后返回字节流。
 func (s *Site) Join(ctx context.Context, room string) (net.Conn, error) {
+	return s.JoinSlot(ctx, room, "")
+}
+
+// JoinSlot 进入房间并声明本端槽位（"0" 或 "1"），用于断网重连时替换同一槽位的僵尸连接。
+func (s *Site) JoinSlot(ctx context.Context, room, slot string) (net.Conn, error) {
 	endpoint, err := Endpoint(s.Origin, room)
 	if err != nil {
 		return nil, err
 	}
-	ws, err := s.dial(ctx, endpoint)
+	ws, err := s.dial(ctx, endpoint, slot)
 	if err != nil {
 		return nil, err
 	}
@@ -342,6 +352,24 @@ func (c *stream) failure(err error, read bool) error {
 		return net.ErrClosed
 	}
 	return errors.New("跨网信令连接中断")
+}
+
+// Ping 发送 WebSocket Ping 帧并等待 Pong，用于及时发现半开连接。
+func (c *stream) Ping(ctx context.Context) error {
+	if c.ctx.Err() != nil {
+		return net.ErrClosed
+	}
+	pingCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stop := context.AfterFunc(c.ctx, cancel)
+	defer stop()
+	if err := c.ws.Ping(pingCtx); err != nil {
+		if c.ctx.Err() != nil {
+			return net.ErrClosed
+		}
+		return err
+	}
+	return nil
 }
 
 func (c *stream) Close() error {

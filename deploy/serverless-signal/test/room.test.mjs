@@ -270,6 +270,74 @@ describe("房间转发", () => {
       await assert.rejects(() => open(site, bad), /http 404/);
     }
   });
+
+  it("同槽位重连在满员房间踢掉旧连接并允许对端重新会合", async () => {
+    const room = "2".repeat(64);
+    const old0 = await open(site, room, { "X-OpenRemote-Slot": "0" });
+    const old1 = await open(site, room, { "X-OpenRemote-Slot": "1" });
+    await settle();
+    assert.deepEqual(texts(old0), [PEER_READY]);
+    assert.deepEqual(texts(old1), [PEER_READY]);
+
+    const new0 = await open(site, room, { "X-OpenRemote-Slot": "0" });
+    await settle();
+    assert.ok(left(old0), "同槽位旧连接应收到 peer_left");
+    assert.ok(old0.closed || old0.readyState >= WebSocket.CLOSING, "同槽位旧连接应正在关闭或已关闭");
+    assert.ok(left(old1), "对端旧连接应收到 peer_left");
+    assert.deepEqual(texts(new0), []);
+
+    // 旧连接延迟触发 close 不得影响新连接
+    old0.close();
+    old1.close();
+    await settle();
+    assert.ok(!new0.closed && new0.readyState === WebSocket.OPEN, "旧连接关闭不得牵连新连接");
+
+    const new1 = await open(site, room, { "X-OpenRemote-Slot": "1" });
+    await settle();
+    assert.deepEqual(texts(new0), [PEER_READY]);
+    assert.deepEqual(texts(new1), [PEER_READY]);
+    new0.send(Buffer.from([4, 2]));
+    await settle();
+    assert.deepEqual(binaries(new1), [Buffer.from([4, 2])]);
+    assert.deepEqual(binaries(old0), []);
+    assert.deepEqual(binaries(old1), []);
+    new0.close();
+    new1.close();
+    await settle();
+  });
+
+  it("单人等待时同槽位重连替换旧等待连接且不误发 peer_ready", async () => {
+    const room = "3".repeat(64);
+    const first = await open(site, room, { "X-OpenRemote-Slot": "0" });
+    await settle();
+    const replaced = await open(site, room, { "X-OpenRemote-Slot": "0" });
+    await settle();
+    assert.ok(left(first), "旧等待连接应收到 peer_left");
+    assert.ok(first.closed || first.readyState >= WebSocket.CLOSING, "旧等待连接应正在关闭或已关闭");
+    assert.deepEqual(texts(replaced), [], "单人替换不应误发 peer_ready");
+
+    const peer = await open(site, room, { "X-OpenRemote-Slot": "1" });
+    await settle();
+    assert.deepEqual(texts(replaced), [PEER_READY]);
+    assert.deepEqual(texts(peer), [PEER_READY]);
+    replaced.close();
+    peer.close();
+    await settle();
+  });
+
+  it("无槽位或非法槽位在满员房间仍返回 429", async () => {
+    const room = "4".repeat(64);
+    const a = await open(site, room);
+    const b = await open(site, room);
+    await settle();
+    await assert.rejects(() => open(site, room), /http 429/);
+    await assert.rejects(() => open(site, room, { "X-OpenRemote-Slot": "2" }), /http 429/);
+    await assert.rejects(() => open(site, room, { "X-OpenRemote-Slot": "abc" }), /http 429/);
+    await assert.rejects(() => open(site, room, { "X-OpenRemote-Slot": "0" }), /http 429/);
+    a.close();
+    b.close();
+    await settle();
+  });
 });
 
 describe("配置与鉴权", () => {

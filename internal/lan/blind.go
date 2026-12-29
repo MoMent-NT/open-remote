@@ -27,12 +27,15 @@ import (
 const (
 	blindHandshake = 15 * time.Second
 	blindJoin      = 20 * time.Second
-	blindTicketTTL = 5 * time.Minute
-	blindLanFresh  = 26 * time.Second
-	blindPulse     = 30 * time.Second
-	// 房间被对端旧连接占满时的重试间隔与连续次数上限。
-	blindRoomRetry   = 750 * time.Millisecond
-	blindRoomRetries = 8
+	blindTicketTTL   = 5 * time.Minute
+	blindLanFresh    = 26 * time.Second
+	blindPulse       = 20 * time.Second
+	blindReadTimeout = 45 * time.Second // > 30s to stay compatible with older peers pulsing every 30s
+	blindPingTimeout = 4 * time.Second
+	// 房间被对端旧连接占满时的重试间隔、上限与连续快速重试次数。
+	blindRoomRetry    = 750 * time.Millisecond
+	blindRoomMaxRetry = 5 * time.Second
+	blindRoomRetries  = 8
 )
 
 var errBlindUnavailable = errors.New("跨网连接失败，请确认对方已开启跨网信令")
@@ -70,15 +73,37 @@ type blindLink struct {
 	ctx       context.Context
 	cancel    context.CancelFunc
 	presence  *wire
+	online    bool
+	probe     chan struct{}
 	pending   chan struct{}
 	unpairAck chan struct{}
+}
+
+type blindPinger interface {
+	Ping(context.Context) error
+}
+
+func blindSlot(selfPin, peerPin string) string {
+	if selfPin < peerPin {
+		return "0"
+	}
+	return "1"
+}
+
+func (n *node) emitIf(ctx context.Context, e event) {
+	n.outMu.Lock()
+	defer n.outMu.Unlock()
+	if ctx.Err() != nil {
+		return
+	}
+	n.send(e)
 }
 
 func (l *blindLink) stop() {
 	if l.cancel != nil {
 		l.cancel()
 	}
-	l.ctx, l.cancel, l.presence = nil, nil, nil
+	l.ctx, l.cancel, l.presence, l.online, l.probe = nil, nil, nil, false, nil
 }
 
 func hostPlatform(platform string) bool {
@@ -137,6 +162,7 @@ func (n *node) startLinkLocked(p identity, l *blindLink) {
 		return
 	}
 	l.ctx, l.cancel = context.WithCancel(b.ctx)
+	l.probe = make(chan struct{}, 1)
 	l.pending = make(chan struct{}, 4)
 	l.unpairAck = make(chan struct{}, 1)
 	go n.blindPresence(l.ctx, b.site, l, p)
@@ -147,28 +173,35 @@ func (n *node) startRevokeLocked(r *revokedPeer) {
 	if b.site == nil || r.Room == "" || r.Pin == n.self.Pin || r.active || (r.Platform != "" && !b.host && !hostPlatform(r.Platform)) {
 		return
 	}
+	runCtx, runCancel := context.WithCancel(b.ctx)
+	r.runCtx = runCtx
+	r.runCancel = runCancel
 	r.active = true
-	go n.blindRevoke(r, b.site, b.ctx)
+	go n.blindRevoke(r, b.site, runCtx, runCancel)
 }
 
-func (n *node) blindRevoke(r *revokedPeer, site *blindsignal.Site, blindCtx context.Context) {
-	ctx, cancel := context.WithCancel(blindCtx)
+func (n *node) blindRevoke(r *revokedPeer, site *blindsignal.Site, runCtx context.Context, runCancel context.CancelFunc) {
+	ctx, cancel := context.WithCancel(runCtx)
 	stop := context.AfterFunc(r.ctx, cancel)
 	defer stop()
 	defer cancel()
+	defer runCancel()
 	defer func() {
 		n.mu.Lock()
-		if n.revoked[r.ID] == r {
+		if n.revoked[r.ID] == r && r.runCtx == runCtx {
+			r.runCtx = nil
+			r.runCancel = nil
 			r.active = false
 		}
 		n.mu.Unlock()
 	}()
 	room := blindsignal.Room("presence:"+site.Origin, r.Room, pairPins(n.self.Pin, r.Pin))
+	slot := blindSlot(n.self.Pin, r.Pin)
 	retry := time.Second
 	full := 0
 	for ctx.Err() == nil {
 		delivered := false
-		err := n.blindStream(ctx, site, room, n.self.Pin < r.Pin, r.Pin, 10*time.Minute, func(w *wire) error {
+		err := n.blindStreamSlot(ctx, site, room, slot, n.self.Pin < r.Pin, r.Pin, 10*time.Minute, func(w *wire) error {
 			if err := w.write(hello{Kind: "unpair", Device: n.self, Target: r.ID, Room: r.Room}); err != nil {
 				return err
 			}
@@ -212,7 +245,8 @@ func (n *node) blindRevoke(r *revokedPeer, site *blindsignal.Site, blindCtx cont
 			if full <= blindRoomRetries {
 				wait = blindRoomRetry
 			} else {
-				retry = min(60*time.Second, 2*retry)
+				retry = min(blindRoomMaxRetry, 2*retry)
+				wait = retry
 			}
 		} else {
 			full = 0
@@ -236,6 +270,11 @@ func (n *node) configureBlind(origin string) {
 		l.stop()
 	}
 	for _, r := range n.revoked {
+		if r.runCancel != nil {
+			r.runCancel()
+			r.runCtx = nil
+			r.runCancel = nil
+		}
 		r.active = false
 	}
 	b.site, b.ctx, b.cancel, b.invite, b.origin = nil, nil, nil, nil, origin
@@ -347,11 +386,15 @@ func (n *node) blindError(origin, reason string) {
 
 // blindStream 在 WSS 字节流上建立双方认证的 TLS 通道。
 func (n *node) blindStream(ctx context.Context, site *blindsignal.Site, room string, server bool, pin string, wait time.Duration, handle func(*wire) error) error {
+	return n.blindStreamSlot(ctx, site, room, "", server, pin, wait, handle)
+}
+
+func (n *node) blindStreamSlot(ctx context.Context, site *blindsignal.Site, room, slot string, server bool, pin string, wait time.Duration, handle func(*wire) error) error {
 	session, cancel := context.WithCancel(ctx)
 	defer cancel()
 	timer := time.AfterFunc(wait, cancel)
 	defer timer.Stop()
-	raw, err := site.Join(session, room)
+	raw, err := site.JoinSlot(session, room, slot)
 	if err != nil {
 		if ctx.Err() == nil && session.Err() != nil {
 			return context.DeadlineExceeded
@@ -390,6 +433,7 @@ func (n *node) blindStream(ctx context.Context, site *blindsignal.Site, room str
 // blindPresence 维护每对设备共用的双向状态通道。
 func (n *node) blindPresence(ctx context.Context, site *blindsignal.Site, l *blindLink, p identity) {
 	room := blindsignal.Room("presence:"+site.Origin, l.room, pairPins(n.self.Pin, p.Pin))
+	slot := blindSlot(n.self.Pin, p.Pin)
 	stillPaired := func() bool {
 		cur, ok := n.peer(p.ID)
 		return ok && cur.token == p.token
@@ -399,7 +443,7 @@ func (n *node) blindPresence(ctx context.Context, site *blindsignal.Site, l *bli
 	for ctx.Err() == nil && stillPaired() {
 		online := false
 		established := false
-		err := n.blindStream(ctx, site, room, n.self.Pin < p.Pin, p.Pin, 10*time.Minute, func(w *wire) error {
+		err := n.blindStreamSlot(ctx, site, room, slot, n.self.Pin < p.Pin, p.Pin, 10*time.Minute, func(w *wire) error {
 			if !n.track(w, p.ID) {
 				return errDenied
 			}
@@ -432,6 +476,7 @@ func (n *node) blindPresence(ctx context.Context, site *blindsignal.Site, l *bli
 				return errDenied
 			}
 			l.presence = w
+			probeCh := l.probe
 			slots := l.pending
 			n.mu.Unlock()
 			defer func() {
@@ -442,8 +487,13 @@ func (n *node) blindPresence(ctx context.Context, site *blindsignal.Site, l *bli
 				n.mu.Unlock()
 			}()
 			report := func(usage string, up bool) {
+				n.mu.Lock()
+				if l.ctx == ctx {
+					l.online = up
+				}
+				n.mu.Unlock()
 				if ctx.Err() == nil && stillPaired() {
-					n.emit(event{"kind": "blind-presence", "id": p.ID, "token": p.token, "online": up, "usage": usage, "origin": site.Origin})
+					n.emitIf(ctx, event{"kind": "blind-presence", "id": p.ID, "token": p.token, "online": up, "usage": usage, "origin": site.Origin})
 				}
 			}
 			online = h.Trusted && hostPlatform(p.Platform)
@@ -452,6 +502,7 @@ func (n *node) blindPresence(ctx context.Context, site *blindsignal.Site, l *bli
 			retry, full = time.Second, 0
 			sendCtx, stop := context.WithCancel(ctx)
 			defer stop()
+			pinger, _ := w.NetConn().(blindPinger)
 			go func() {
 				ticker := time.NewTicker(blindPulse)
 				defer ticker.Stop()
@@ -459,16 +510,30 @@ func (n *node) blindPresence(ctx context.Context, site *blindsignal.Site, l *bli
 					select {
 					case <-sendCtx.Done():
 						return
+					case <-probeCh:
 					case <-ticker.C:
-						if !stillPaired() || w.write(hello{Kind: "pulse", Usage: n.usageFor(p.Device)}) != nil {
+					}
+					if !stillPaired() {
+						w.Close()
+						return
+					}
+					if pinger != nil {
+						pctx, pcancel := context.WithTimeout(sendCtx, blindPingTimeout)
+						perr := pinger.Ping(pctx)
+						pcancel()
+						if perr != nil {
 							w.Close()
 							return
 						}
 					}
+					if w.write(hello{Kind: "pulse", Usage: n.usageFor(p.Device)}) != nil {
+						w.Close()
+						return
+					}
 				}
 			}()
 			for {
-				w.SetReadDeadline(time.Now().Add(3 * blindPulse))
+				w.SetReadDeadline(time.Now().Add(blindReadTimeout))
 				var m hello
 				if err := w.read(&m); err != nil {
 					return err
@@ -520,7 +585,12 @@ func (n *node) blindPresence(ctx context.Context, site *blindsignal.Site, l *bli
 			return
 		}
 		if online || errors.Is(err, blindsignal.ErrRefused) {
-			n.emit(event{"kind": "blind-presence", "id": p.ID, "token": p.token, "online": false, "usage": "", "origin": site.Origin})
+			n.mu.Lock()
+			if l.ctx == ctx {
+				l.online = false
+			}
+			n.mu.Unlock()
+			n.emitIf(ctx, event{"kind": "blind-presence", "id": p.ID, "token": p.token, "online": false, "usage": "", "origin": site.Origin})
 		}
 		wait := retry
 		switch {
@@ -529,7 +599,8 @@ func (n *node) blindPresence(ctx context.Context, site *blindsignal.Site, l *bli
 			if full <= blindRoomRetries {
 				wait = blindRoomRetry
 			} else {
-				retry = min(30*time.Second, 2*retry)
+				retry = min(blindRoomMaxRetry, 2*retry)
+				wait = retry
 			}
 		case established:
 			// 会话建立过又断开，通常是对端重启了，立即重建。
@@ -545,6 +616,150 @@ func (n *node) blindPresence(ctx context.Context, site *blindsignal.Site, l *bli
 		case <-time.After(wait):
 		}
 	}
+}
+
+func (n *node) networkChanged(online bool) {
+	type linkRestart struct {
+		id   string
+		peer identity
+		link *blindLink
+	}
+	n.mu.Lock()
+	// 始终清除局域网探测新鲜度，避免切到流量后仍尝试已失效的局域网地址。
+	clear(n.seenAt)
+	site := n.blind.site
+	assistSite := n.blind.assistSite
+	blindCtx := n.blind.ctx
+	origin := n.blind.origin
+	if !online {
+		var conns []*wire
+		for _, l := range n.blind.links {
+			if l.presence != nil {
+				conns = append(conns, l.presence)
+			}
+		}
+		n.mu.Unlock()
+		site.CloseIdleConnections()
+		assistSite.CloseIdleConnections()
+		for _, w := range conns {
+			w.Close()
+		}
+		return
+	}
+	var toRestart []linkRestart
+	var offlineEvents []event
+	for id, l := range n.blind.links {
+		p, ok := n.peers[id]
+		if l.online && ok {
+			offlineEvents = append(offlineEvents, event{
+				"kind": "blind-presence", "id": p.ID, "token": p.token, "online": false, "usage": "", "origin": origin,
+			})
+		}
+		l.stop()
+		if ok {
+			toRestart = append(toRestart, linkRestart{id: id, peer: p, link: l})
+		}
+	}
+	var revokes []*revokedPeer
+	for _, r := range n.revoked {
+		if r.runCancel != nil {
+			r.runCancel()
+			r.runCtx = nil
+			r.runCancel = nil
+		}
+		r.active = false
+		revokes = append(revokes, r)
+	}
+	n.mu.Unlock()
+
+	site.CloseIdleConnections()
+	assistSite.CloseIdleConnections()
+	for _, e := range offlineEvents {
+		n.emit(e)
+	}
+
+	if site == nil || blindCtx == nil {
+		return
+	}
+	n.mu.Lock()
+	if n.blind.site == site && n.blind.ctx == blindCtx && blindCtx.Err() == nil {
+		for _, item := range toRestart {
+			if p, ok := n.peers[item.id]; ok && p.token == item.peer.token && n.blind.links[item.id] == item.link {
+				n.startLinkLocked(p, item.link)
+			}
+		}
+		for _, r := range revokes {
+			if n.revoked[r.ID] == r {
+				n.startRevokeLocked(r)
+			}
+		}
+	}
+	n.mu.Unlock()
+}
+
+func (n *node) refreshBlind(force bool) {
+	if force {
+		n.networkChanged(true)
+		return
+	}
+	type linkRestart struct {
+		id   string
+		peer identity
+		link *blindLink
+	}
+	n.mu.Lock()
+	site := n.blind.site
+	assistSite := n.blind.assistSite
+	blindCtx := n.blind.ctx
+	var toRestart []linkRestart
+	for id, l := range n.blind.links {
+		p, ok := n.peers[id]
+		if !ok {
+			continue
+		}
+		if l.presence != nil {
+			if l.probe != nil {
+				select {
+				case l.probe <- struct{}{}:
+				default:
+				}
+			}
+			continue
+		}
+		l.stop()
+		toRestart = append(toRestart, linkRestart{id: id, peer: p, link: l})
+	}
+	var revokes []*revokedPeer
+	for _, r := range n.revoked {
+		if r.active && r.runCancel != nil {
+			r.runCancel()
+			r.runCtx = nil
+			r.runCancel = nil
+			r.active = false
+			revokes = append(revokes, r)
+		}
+	}
+	n.mu.Unlock()
+
+	site.CloseIdleConnections()
+	assistSite.CloseIdleConnections()
+	if site == nil || blindCtx == nil {
+		return
+	}
+	n.mu.Lock()
+	if n.blind.site == site && n.blind.ctx == blindCtx && blindCtx.Err() == nil {
+		for _, item := range toRestart {
+			if p, ok := n.peers[item.id]; ok && p.token == item.peer.token && n.blind.links[item.id] == item.link {
+				n.startLinkLocked(p, item.link)
+			}
+		}
+		for _, r := range revokes {
+			if n.revoked[r.ID] == r {
+				n.startRevokeLocked(r)
+			}
+		}
+	}
+	n.mu.Unlock()
 }
 
 func pairPins(a, b string) string {

@@ -62,6 +62,18 @@ func NewSite(origin string, clients ...*http.Client) (*Site, error) {
 	return s, nil
 }
 
+// CloseIdleConnections 关闭各客户端的空闲 HTTP 连接，便于网络切换后快速重建。
+func (s *Site) CloseIdleConnections() {
+	if s == nil {
+		return
+	}
+	for _, c := range s.clients {
+		if c != nil {
+			c.CloseIdleConnections()
+		}
+	}
+}
+
 func auth(token string) http.Header {
 	h := make(http.Header)
 	if token != "" {

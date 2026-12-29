@@ -47,24 +47,64 @@ class OpenRemoteNativePlugin : FlutterPlugin, MethodChannel.MethodCallHandler, A
                         return
                     }
                     val main = Handler(Looper.getMainLooper())
-                    var current = manager.activeNetwork
+                    var current: Network? = manager.activeNetwork
+                    var readyNetwork: Network? = current
+                    var cancelled = false
+                    var pendingEmit: Runnable? = null
+                    fun clearPending() {
+                        pendingEmit?.let(main::removeCallbacks)
+                        pendingEmit = null
+                    }
+                    fun emitReady(network: Network) {
+                        if (cancelled || current != network || readyNetwork == network) return
+                        clearPending()
+                        readyNetwork = network
+                        events.success(true)
+                    }
                     val callback = object : ConnectivityManager.NetworkCallback() {
                         override fun onLost(network: Network) {
-                            if (network != current) return
-                            current = null
-                            main.post { events.success(false) }
+                            main.post {
+                                if (cancelled || network != current) return@post
+                                clearPending()
+                                current = null
+                                readyNetwork = null
+                                events.success(false)
+                            }
                         }
                         override fun onAvailable(network: Network) {
-                            if (network == current) return
-                            current = network
-                            val capabilities = manager.getNetworkCapabilities(network)
-                            MainThreadWatchdog.network(capabilities?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) == true)
-                            main.post { events.success(true) }
+                            val isWifi = manager.getNetworkCapabilities(network)
+                                ?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) == true
+                            val hasDns = manager.getLinkProperties(network)?.dnsServers?.isNotEmpty() == true
+                            main.post {
+                                if (cancelled || network == current) return@post
+                                clearPending()
+                                current = network
+                                readyNetwork = null
+                                MainThreadWatchdog.network(isWifi)
+                                if (hasDns) {
+                                    emitReady(network)
+                                } else {
+                                    val fallback = Runnable { emitReady(network) }
+                                    pendingEmit = fallback
+                                    main.postDelayed(fallback, 500)
+                                }
+                            }
+                        }
+                        override fun onLinkPropertiesChanged(
+                            network: Network,
+                            linkProperties: android.net.LinkProperties,
+                        ) {
+                            if (linkProperties.dnsServers.isEmpty()) return
+                            main.post { emitReady(network) }
                         }
                     }
                     try {
                         manager.registerDefaultNetworkCallback(callback)
-                        stopNetwork = { manager.unregisterNetworkCallback(callback) }
+                        stopNetwork = {
+                            cancelled = true
+                            main.post { clearPending() }
+                            manager.unregisterNetworkCallback(callback)
+                        }
                     } catch (_: RuntimeException) {
                         events.error("unavailable", null, null)
                     }

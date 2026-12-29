@@ -1,5 +1,22 @@
 [
   {
+    "tag_name": "MF0.1.1-B.preview.1",
+    "prerelease": false,
+    "draft": false,
+    "external_only": true,
+    "body": "### MF0.1.1-B.preview.1（预览版）\n\n- 修复手机端由 Wi-Fi 切为流量后难以重新识别跨网设备的问题（ref #11）\n- Cloudflare 信令房间支持 `X-OpenRemote-Slot` 同槽位重连替换，立即踢掉断网残留的僵尸连接并通知对端，避免满员阻塞\n- Go 核心新增 `network-changed`、`blind-refresh` 与 WebSocket Ping 活性探测，切换网络时自动清理旧局域网缓存并加速重连，且不中断活动中的临时协助\n- Android 原生网络监听收敛至主线程并在 DNS 就绪后上报可用状态，Flutter 侧同步透传网络变化与手动刷新\n- 提示：跨网信令服务端 `openremote.m2nt.xyz` 已同步更新",
+    "assets": [
+      {
+        "name": "open-remote-windows-x64.zip",
+        "sha256": "48b780a5b16b14678e7b1c1cb5a832147b59fcde72f65e89f3305d9b4d4a6f3a"
+      },
+      {
+        "name": "open-remote-android.apk",
+        "sha256": "27330dfffbeccaf32275e3d19ecc5ee41c669577a278c7ce930791987541a6c7"
+      }
+    ]
+  },
+  {
     "tag_name": "MF0.1.1-B",
     "prerelease": false,
     "draft": false,

@@ -196,9 +196,14 @@ List<String> lanPublicAddresses(List<(String, String)> adapters) {
 
 /// 管理本机配对记录和设备的实时可达状态。
 class LanDirectory with WidgetsBindingObserver {
-  LanDirectory(this.changed, {this.startBridge = FilesProcess.start});
+  LanDirectory(
+    this.changed, {
+    this.startBridge = FilesProcess.start,
+    this.networkPath = watchNetworkPath,
+  });
   final VoidCallback changed;
   final Future<FilesProcess> Function(String, String) startBridge;
+  final Stream<bool> Function() networkPath;
   static const _type = '_openremote._tcp';
   late final LanIdentity _identity;
   bool identityUnavailable = false;
@@ -514,13 +519,20 @@ class LanDirectory with WidgetsBindingObserver {
       pairConflictsDetected?.call(conflictedPairs.values.toList());
     }
     WidgetsBinding.instance.addObserver(this);
-    _path = watchNetworkPath().listen((_) {
+    _path = networkPath().listen((available) {
       for (final peer in paired.values) {
         peer.lastSeen = null;
       }
       seen.clear();
+      if (ready) {
+        _bridge?.send({'kind': 'network-changed', 'online': available});
+      }
       changed();
-      unawaited(_discover());
+      if (available) {
+        unawaited(_discover());
+      } else {
+        unawaited(_stopDiscovery());
+      }
     });
     changed();
     await _launch();
@@ -1619,8 +1631,12 @@ class LanDirectory with WidgetsBindingObserver {
     changed();
   }
 
-  void refresh() {
-    if (_closed || !_foreground || searching) return;
+  void refresh({bool blind = true}) {
+    if (_closed || !_foreground) return;
+    if (blind && ready && blindEnabled) {
+      _bridge?.send(const {'kind': 'blind-refresh'});
+    }
+    if (searching) return;
     if (active) {
       unawaited(_discover());
     } else {
@@ -1779,7 +1795,7 @@ class LanDirectory with WidgetsBindingObserver {
     if (state == AppLifecycleState.resumed) {
       _foreground = true;
       _bridge?.send(const {'kind': 'resume'});
-      refresh();
+      refresh(blind: false);
     }
   }
 

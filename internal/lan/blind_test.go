@@ -27,16 +27,32 @@ import (
 
 // blindRelay 是只转发字节的会合站点。
 type blindRelay struct {
-	mu    sync.Mutex
-	rooms map[string][]*websocket.Conn
-	codes map[string]blindsignal.Invitation
+	mu     sync.Mutex
+	rooms  map[string][]*websocket.Conn
+	slots  map[string]map[*websocket.Conn]string
+	frozen map[*websocket.Conn]bool
+	codes  map[string]blindsignal.Invitation
 }
 
 func newBlindRelay(t *testing.T) (*blindRelay, *httptest.Server) {
-	r := &blindRelay{rooms: map[string][]*websocket.Conn{}}
+	r := &blindRelay{
+		rooms:  map[string][]*websocket.Conn{},
+		slots:  map[string]map[*websocket.Conn]string{},
+		frozen: map[*websocket.Conn]bool{},
+	}
 	server := httptest.NewTLSServer(http.HandlerFunc(r.serve))
 	t.Cleanup(server.Close)
 	return r, server
+}
+
+func (r *blindRelay) freezeRoomConn(room, slot string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for c, s := range r.slots[room] {
+		if s == slot {
+			r.frozen[c] = true
+		}
+	}
 }
 
 func (r *blindRelay) others(room string, self *websocket.Conn) []*websocket.Conn {
@@ -59,8 +75,12 @@ func (r *blindRelay) closeRoom(room string, source *websocket.Conn) {
 		return
 	}
 	delete(r.rooms, room)
+	delete(r.slots, room)
 	r.mu.Unlock()
 	for _, peer := range peers {
+		if peer != source {
+			_ = peer.Write(context.Background(), websocket.MessageText, []byte(`{"type":"peer_left"}`))
+		}
 		peer.CloseNow()
 	}
 }
@@ -104,9 +124,32 @@ func (r *blindRelay) serve(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	room := strings.TrimPrefix(req.URL.Path, "/v1/room/")
+	slot := req.Header.Get("X-OpenRemote-Slot")
+	if slot != "0" && slot != "1" {
+		slot = ""
+	}
+	var evicted []*websocket.Conn
 	r.mu.Lock()
+	if slot != "" {
+		var victim *websocket.Conn
+		for c, s := range r.slots[room] {
+			if s == slot {
+				victim = c
+				break
+			}
+		}
+		if victim != nil {
+			evicted = append([]*websocket.Conn(nil), r.rooms[room]...)
+			delete(r.rooms, room)
+			delete(r.slots, room)
+		}
+	}
 	full := len(r.rooms[room]) >= 2
 	r.mu.Unlock()
+	for _, peer := range evicted {
+		_ = peer.Write(context.Background(), websocket.MessageText, []byte(`{"type":"peer_left"}`))
+		peer.CloseNow()
+	}
 	if full {
 		http.Error(w, "room full", http.StatusTooManyRequests)
 		return
@@ -117,6 +160,12 @@ func (r *blindRelay) serve(w http.ResponseWriter, req *http.Request) {
 	}
 	r.mu.Lock()
 	r.rooms[room] = append(r.rooms[room], conn)
+	if slot != "" {
+		if r.slots[room] == nil {
+			r.slots[room] = map[*websocket.Conn]string{}
+		}
+		r.slots[room][conn] = slot
+	}
 	peers := append([]*websocket.Conn(nil), r.rooms[room]...)
 	r.mu.Unlock()
 	if len(peers) == 2 {
@@ -125,13 +174,24 @@ func (r *blindRelay) serve(w http.ResponseWriter, req *http.Request) {
 		}
 	}
 	go func() {
-		defer r.closeRoom(room, conn)
+		defer func() {
+			r.mu.Lock()
+			frozen := r.frozen[conn]
+			delete(r.frozen, conn)
+			r.mu.Unlock()
+			if !frozen {
+				r.closeRoom(room, conn)
+			}
+		}()
 		for {
 			typ, data, err := conn.Read(context.Background())
 			if err != nil {
 				return
 			}
-			if typ != websocket.MessageBinary {
+			r.mu.Lock()
+			frozen := r.frozen[conn]
+			r.mu.Unlock()
+			if frozen || typ != websocket.MessageBinary {
 				continue
 			}
 			for _, peer := range r.others(room, conn) {
@@ -1172,4 +1232,98 @@ func TestBlindConfigureDoesNotInterruptActiveAssist(t *testing.T) {
 	b.endShare(bShare)
 	waitBlind(t, a, "", "blind-share-ended")
 	waitBlind(t, b, "", "blind-share-ended")
+}
+
+func TestBlindNetworkChangedReplacesZombieSlotAndClearsLANFreshness(t *testing.T) {
+	relay, server := newBlindRelay(t)
+	phone, pc := blindFixture(t, "a", "android", false), blindFixture(t, "b", "windows", true)
+	enableBlind(t, phone, server)
+	enableBlind(t, pc, server)
+	blindPair(t, phone, pc)
+
+	// Start an active temporary assist origin check to confirm networkChanged never cancels it.
+	assistCtx, assistCancel := context.WithCancel(t.Context())
+	defer assistCancel()
+	phone.mu.Lock()
+	phone.blind.assistCtx = assistCtx
+	phone.blind.assistCancel = assistCancel
+	phone.blind.assistOrigin = server.URL
+	phone.seenAt[pc.self.ID] = time.Now()
+	pairRoomKey := phone.blind.links[pc.self.ID].room
+	phone.mu.Unlock()
+
+	room := blindsignal.Room("presence:"+server.URL, pairRoomKey, pairPins(phone.self.Pin, pc.self.Pin))
+	phoneSlot := blindSlot(phone.self.Pin, pc.self.Pin)
+	// Simulate Wi-Fi drop without FIN: relay keeps old phone socket frozen in the room.
+	relay.freezeRoomConn(room, phoneSlot)
+
+	start := time.Now()
+	phone.networkChanged(true)
+
+	phone.mu.Lock()
+	seenAfter := len(phone.seenAt)
+	assistErr := phone.blind.assistCtx.Err()
+	phone.mu.Unlock()
+	if seenAfter != 0 {
+		t.Fatalf("expected seenAt to be cleared on networkChanged, got %d entries", seenAfter)
+	}
+	if assistErr != nil {
+		t.Fatal("networkChanged interrupted assistCtx")
+	}
+
+	// Drain until online: true arrives after offline transition.
+	requirePresence(t, phone, pc, false)
+	requirePresence(t, phone, pc, true)
+	if elapsed := time.Since(start); elapsed > 6*time.Second {
+		t.Fatalf("zombie slot recovery took too long: %v", elapsed)
+	}
+}
+
+func TestBlindNetworkChangedOfflineThenOnline(t *testing.T) {
+	_, server := newBlindRelay(t)
+	phone, pc := blindFixture(t, "a", "android", false), blindFixture(t, "b", "windows", true)
+	enableBlind(t, phone, server)
+	enableBlind(t, pc, server)
+	blindPair(t, phone, pc)
+
+	phone.mu.Lock()
+	phone.seenAt[pc.self.ID] = time.Now()
+	phone.mu.Unlock()
+
+	phone.networkChanged(false)
+	phone.mu.Lock()
+	seenAfter := len(phone.seenAt)
+	phone.mu.Unlock()
+	if seenAfter != 0 {
+		t.Fatal("networkChanged(false) did not clear seenAt")
+	}
+	requirePresence(t, phone, pc, false)
+
+	phone.networkChanged(true)
+	requirePresence(t, phone, pc, true)
+}
+
+func TestBlindRefreshProbesHealthyAndWakesOffline(t *testing.T) {
+	_, server := newBlindRelay(t)
+	phone, pc := blindFixture(t, "a", "android", false), blindFixture(t, "b", "windows", true)
+	enableBlind(t, phone, server)
+	enableBlind(t, pc, server)
+	blindPair(t, phone, pc)
+
+	// Healthy link: refreshBlind(false) must NOT flap to offline.
+	phone.refreshBlind(false)
+	select {
+	case e := <-phone.events:
+		if e["kind"] == "blind-presence" && e["online"] == false {
+			t.Fatalf("healthy refresh flapped offline: %+v", e)
+		}
+	case <-time.After(250 * time.Millisecond):
+	}
+
+	// Offline link stuck in backoff: stop presence and confirm refresh wakes it.
+	pc.configureBlind("")
+	requirePresence(t, phone, pc, false)
+	enableBlind(t, pc, server)
+	phone.refreshBlind(false)
+	requirePresence(t, phone, pc, true)
 }

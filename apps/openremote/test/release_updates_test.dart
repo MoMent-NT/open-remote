@@ -2293,6 +2293,73 @@ void main() {
       );
     },
   );
+
+  test(
+    'MF0.1.1-B default updater detects MF0.1.1-B.preview.1 and prefers MF0.1.2-B',
+    () async {
+      final previewFeed = [
+        {
+          'tag_name': 'MF0.1.1-B.preview.1',
+          'prerelease': false,
+          'draft': false,
+          'external_only': true,
+          'body': '预览版更新',
+        },
+        {
+          'tag_name': 'MF0.1.1-B',
+          'prerelease': false,
+          'draft': false,
+          'external_only': true,
+          'body': '稳定版更新',
+        },
+      ];
+      final updatesPreview = updater(
+        MockClient(
+          (_) async => http.Response.bytes(
+            utf8.encode(jsonEncode(previewFeed)),
+            200,
+            headers: {'content-type': 'application/json; charset=utf-8'},
+          ),
+        ),
+        installedVersion: 'MF0.1.1-B',
+        previews: false,
+      );
+      addTearDown(updatesPreview.dispose);
+      await updatesPreview.check();
+      expect(updatesPreview.status, UpdateStatus.externalAvailable);
+      expect(updatesPreview.release?.tag, 'MF0.1.1-B.preview.1');
+      expect(
+        updatesPreview.releasePageUri.toString(),
+        'https://github.com/MoMent-NT/open-remote/releases/tag/MF0.1.1-B.preview.1',
+      );
+
+      final nextFeed = [
+        {
+          'tag_name': 'MF0.1.2-B',
+          'prerelease': false,
+          'draft': false,
+          'external_only': true,
+          'body': '下一稳定版',
+        },
+        ...previewFeed,
+      ];
+      final updatesNext = updater(
+        MockClient(
+          (_) async => http.Response.bytes(
+            utf8.encode(jsonEncode(nextFeed)),
+            200,
+            headers: {'content-type': 'application/json; charset=utf-8'},
+          ),
+        ),
+        installedVersion: 'MF0.1.1-B.preview.1',
+        previews: false,
+      );
+      addTearDown(updatesNext.dispose);
+      await updatesNext.check();
+      expect(updatesNext.status, UpdateStatus.externalAvailable);
+      expect(updatesNext.release?.tag, 'MF0.1.2-B');
+    },
+  );
 }
 
 String _nativePath(String path) => path.replaceAll('/', Platform.pathSeparator);
