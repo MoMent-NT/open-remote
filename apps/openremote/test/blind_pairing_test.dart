@@ -949,6 +949,196 @@ void main() {
     lan.dispose();
   });
 
+  const pairsKey = 'lan.pairs.v1', revokedKey = 'lan.revoked.v1';
+  String revoked({int? seq, bool? local, bool? delivered, int days = 0}) =>
+      jsonEncode({
+        ..._host.identity,
+        'at': DateTime.now().subtract(Duration(days: days)).millisecondsSinceEpoch,
+        'seq': ?seq,
+        'localSaved': ?local,
+        'delivered': ?delivered,
+      });
+  void delivered(LanDirectory lan) => lan.receive({
+    'kind': 'revoked-done', 'id': _host.id, 'pin': _host.pin,
+  });
+
+  testWidgets('#14 新旧记录混用，序号较大的决定跨重启生效，同序号撤销优先', (tester) async {
+    for (final (pairSeq, revokeSeq, active) in [
+      (null, 2, false), (3, null, true), (4, 4, false), (6, 5, true),
+    ]) {
+      await seed({
+        pairsKey: [jsonEncode({..._host.saved, 'seq': ?pairSeq})],
+        revokedKey: [revoked(seq: revokeSeq)],
+      });
+      for (var i = 0; i < 3; i++) {
+        final lan = await start();
+        expect(lan.paired.containsKey(_host.id), active);
+        expect(bridge.commands.single['peers'], active ? [_host.identity] : []);
+        expect(bridge.commands.single.containsKey('revoked'), !active);
+        lan.dispose();
+      }
+    }
+  });
+
+  testWidgets('#14 无序号冲突在其他配对修复失败和成功后仍提示，明确重配才恢复', (tester) async {
+    final other = LanPeer('e' * 32, 'Other', 'windows', '1' * 64);
+    final storage = _FailingPrefs();
+    prefs = storage;
+    await prefs.setStringList(pairsKey, [jsonEncode(_host.saved), jsonEncode(other.saved)]);
+    await prefs.setStringList(revokedKey, [
+      revoked(days: 30, delivered: true),
+      jsonEncode({...other.identity, 'seq': 7, 'at': 1, 'delivered': true}),
+    ]);
+    storage.failKeys.add(pairsKey);
+    for (var i = 0; i < 3; i++) {
+      bridge = _Bridge();
+      final prompts = <String>[];
+      final lan = LanDirectory(() {}, startBridge: (_, _) async => bridge)
+        ..pairConflictsDetected = (peers) => prompts.addAll(peers.map((p) => p.id));
+      await lan.start(prefs, LocalDevice(id: 'd' * 32, name: 'Me', platform: 'windows'));
+      expect(prompts, [_host.id]);
+      expect(lan.conflictedPairs[_host.id]!.trusted, isFalse);
+      expect(lan.paired, isEmpty);
+      expect(bridge.commands.single['peers'], isEmpty);
+      expect(bridge.commands.single.containsKey('revoked'), isFalse);
+      delivered(lan);
+      storage.failKeys.clear();
+      if (i == 2) {
+        storage.failKeys.add(revokedKey);
+        paired(lan);
+        await tester.pump();
+        expect(lan.conflictedPairs, isEmpty);
+      }
+      lan.dispose();
+    }
+    storage.failKeys.clear();
+    final lan = await start();
+    expect(bridge.commands.single['peers'], [_host.identity]);
+    expect(prefs.getStringList(revokedKey), isEmpty);
+    lan.dispose();
+  });
+
+  testWidgets('#14 启动修复失败时即使缺省为本地已保存，回执也不能删掉撤销记录', (tester) async {
+    final storage = _FailingPrefs();
+    prefs = storage;
+    await prefs.setStringList(pairsKey, [jsonEncode(_host.saved)]);
+    await prefs.setStringList(revokedKey, [revoked(seq: 9)]);
+    storage.failKeys.add(pairsKey);
+    var lan = await start();
+    expect(bridge.commands.single['revoked'], isNotEmpty);
+    expect(lan.pendingUnpairSave, contains(_host.id));
+    storage.failKeys.add(revokedKey);
+    delivered(lan);
+    await tester.pump();
+    expect(lan.pendingRevokeSave, contains(_host.id));
+    storage.failKeys.remove(revokedKey);
+    expect(await lan.retryRevokeSave(_host.id), isTrue);
+    final record = jsonDecode(prefs.getStringList(revokedKey)!.single);
+    expect(record['localSaved'], isFalse);
+    expect(record['delivered'], isTrue);
+    lan.dispose();
+    for (var i = 0; i < 2; i++) {
+      lan = await start();
+      expect(bridge.commands.single['peers'], isEmpty);
+      expect(bridge.commands.single.containsKey('revoked'), isFalse);
+      expect(lan.pendingUnpairSave, contains(_host.id));
+      lan.dispose();
+    }
+    storage.failKeys.clear();
+    lan = await start();
+    expect(prefs.getStringList(pairsKey), isEmpty);
+    expect(prefs.getStringList(revokedKey), isEmpty);
+    lan.dispose();
+  });
+
+  testWidgets('#14 对端已确认但删除通知失败时可单独重试，重启后不再投递', (tester) async {
+    final storage = _FailingPrefs();
+    prefs = storage;
+    await prefs.setStringList(revokedKey, [revoked()]);
+    var lan = await start();
+    storage.failKeys.add(revokedKey);
+    delivered(lan);
+    await tester.pump();
+    expect(lan.pendingUnpairSave, isEmpty);
+    expect(lan.pendingRevokeSave, contains(_host.id));
+    expect(await lan.retryRevokeSave(_host.id), isFalse);
+    storage.failKeys.clear();
+    expect(await lan.retryRevokeSave(_host.id), isTrue);
+    expect(lan.pendingRevokeSave, isEmpty);
+    expect(prefs.getStringList(revokedKey), isEmpty);
+    lan.dispose();
+    lan = await start();
+    expect(bridge.commands.single.containsKey('revoked'), isFalse);
+    lan.dispose();
+  });
+
+  testWidgets('#14 明确取消旧冲突时本地保存失败，重启仍按新撤销决定恢复', (tester) async {
+    final storage = _FailingPrefs();
+    prefs = storage;
+    await prefs.setStringList(pairsKey, [jsonEncode(_host.saved)]);
+    await prefs.setStringList(revokedKey, [revoked()]);
+    var lan = await start();
+    expect(lan.conflictedPairs, contains(_host.id));
+    storage.failKeys.add(pairsKey);
+    expect((await lan.forget(_host.id)).localSaved, isFalse);
+    expect(lan.pendingUnpairSave, contains(_host.id));
+    lan.dispose();
+    lan = await start();
+    expect(lan.conflictedPairs, isEmpty);
+    expect(bridge.commands.single['peers'], isEmpty);
+    expect(bridge.commands.single['revoked'], isNotEmpty);
+    storage.failKeys.clear();
+    expect((await lan.forget(_host.id)).localSaved, isTrue);
+    expect(prefs.getStringList(pairsKey), isEmpty);
+    lan.dispose();
+  });
+
+  testWidgets('#14 旧撤销缺省为未投递，本地修复后仍重发，回执后才停止', (tester) async {
+    for (final local in [null, false, true]) {
+      await seed({revokedKey: [revoked(local: local)]});
+      for (var i = 0; i < 3; i++) {
+        final lan = await start();
+        expect(bridge.commands.single.containsKey('revoked'), i < 2);
+        if (i == 1) {
+          delivered(lan);
+          await tester.pump();
+        }
+        lan.dispose();
+      }
+    }
+  });
+
+  testWidgets('#14 对端解绑写入失败后重启不恢复信任，延迟写入不覆盖后续配对', (tester) async {
+    final storage = _FailingPrefs();
+    prefs = storage;
+    var lan = await start();
+    paired(lan);
+    await tester.pump();
+    storage.failKeys.add(pairsKey);
+    lan.receive({'kind': 'unpaired', 'id': _host.id, 'token': 'lan:binding'});
+    await tester.pump();
+    lan.dispose();
+    lan = await start();
+    expect(bridge.commands.single['peers'], isEmpty);
+    expect(bridge.commands.single.containsKey('revoked'), isFalse);
+    storage.failKeys.clear();
+    paired(lan);
+    await tester.pump();
+    final gate = storage.pendingSave[pairsKey] = Completer<bool>();
+    final pending = lan.forget(_host.id);
+    paired(lan);
+    delivered(lan);
+    await tester.pump();
+    gate.complete(true);
+    await pending;
+    await tester.pump();
+    lan.dispose();
+    lan = await start();
+    expect(bridge.commands.single['peers'], [_host.identity]);
+    expect(bridge.commands.single.containsKey('revoked'), isFalse);
+    lan.dispose();
+  });
+
   testWidgets('P0 #8 长期跨网关闭时 blind-shared 原子移交会话状态，切换长期开关不断开临时协助', (tester) async {
     debugDefaultTargetPlatformOverride = TargetPlatform.windows;
     try {
@@ -1218,15 +1408,63 @@ void main() {
     expect(bridge.commands, contains(equals(const {'kind': 'blind-refresh'})));
   });
 
+  for (final offline in [false, true]) {
+    for (final slow in [false, true]) {
+      testWidgets('#11 先断网=$offline，DNS 晚于 500ms=$slow，补报只刷新跨网', (tester) async {
+        await seed({'lan.blindEnabled.v1': true, 'lan.blindOrigin.v1': _origin});
+        final net = StreamController<bool>.broadcast(sync: true);
+        final dns = StreamController<void>.broadcast(sync: true);
+        addTearDown(net.close);
+        addTearDown(dns.close);
+        bridge = _Bridge();
+        final lan = LanDirectory(
+          () {},
+          startBridge: (_, _) async => bridge,
+          networkPath: () => net.stream,
+          dnsReady: () => dns.stream,
+        );
+        addTearDown(lan.dispose);
+        await lan.start(prefs, LocalDevice(id: 'd' * 32, name: 'Me', platform: 'android'));
+        lan.origin = 'http://127.0.0.1:4567';
+        paired(lan);
+        bridge.commands.clear();
+        if (offline) net.add(false);
+        await tester.pump(Duration(milliseconds: slow ? 500 : 200));
+        net.add(true);
+        lan.receive(presence());
+        lan.receive({
+          'kind': 'seen', 'device': _host.identity,
+          'address': '192.168.1.10:42000', 'trusted': true,
+        });
+        final profile = bridge.commands.singleWhere((c) => c['operation'] == 'profile');
+        lan.receive({'kind': 'result', 'ref': profile['ref'], 'data': <String, dynamic>{}});
+        await tester.pump(const Duration(milliseconds: 400));
+        if (slow) dns.add(null);
+        final peer = lan.paired[_host.id]!;
+        expect(peer.lanOnline, isTrue);
+        expect(peer.blindOnline, isTrue);
+        expect(bridge.commands.where((c) =>
+            c['kind'] == 'network-changed' || c['kind'] == 'blind-refresh'), [
+          if (offline) {'kind': 'network-changed', 'online': false},
+          {'kind': 'network-changed', 'online': true},
+          if (slow) {'kind': 'blind-refresh'},
+        ]);
+      });
+    }
+  }
+
   test('跨网关闭时网络切换不会开启跨网开关也不发送 blind-refresh', () async {
     await seed({'lan.blindEnabled.v1': false, 'lan.blindOrigin.v1': _origin});
     final net = StreamController<bool>.broadcast();
+    final dns = StreamController<void>.broadcast(sync: true);
     addTearDown(net.close);
+    addTearDown(dns.close);
     bridge = _Bridge();
     final lan = LanDirectory(
       () {},
       startBridge: (_, _) async => bridge,
       networkPath: () => net.stream,
+      dnsReady: () => dns.stream,
     );
     addTearDown(lan.dispose);
     await lan.start(prefs, LocalDevice(id: 'd' * 32, name: 'Me', platform: 'android'));
@@ -1240,6 +1478,7 @@ void main() {
     expect(bridge.commands, contains(equals({'kind': 'network-changed', 'online': true})));
 
     bridge.commands.clear();
+    dns.add(null);
     lan.refresh();
     expect(
       bridge.commands.where((c) => c['kind'] == 'blind-refresh'),

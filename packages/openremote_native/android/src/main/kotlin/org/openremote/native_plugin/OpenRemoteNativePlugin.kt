@@ -47,8 +47,7 @@ class OpenRemoteNativePlugin : FlutterPlugin, MethodChannel.MethodCallHandler, A
                         return
                     }
                     val main = Handler(Looper.getMainLooper())
-                    var current: Network? = manager.activeNetwork
-                    var readyNetwork: Network? = current
+                    val readiness = NetworkReadiness(manager.activeNetwork, events::success)
                     var cancelled = false
                     var pendingEmit: Runnable? = null
                     fun clearPending() {
@@ -56,19 +55,12 @@ class OpenRemoteNativePlugin : FlutterPlugin, MethodChannel.MethodCallHandler, A
                         pendingEmit = null
                     }
                     fun emitReady(network: Network) {
-                        if (cancelled || current != network || readyNetwork == network) return
-                        clearPending()
-                        readyNetwork = network
-                        events.success(true)
+                        if (!cancelled && readiness.dnsReady(network)) clearPending()
                     }
                     val callback = object : ConnectivityManager.NetworkCallback() {
                         override fun onLost(network: Network) {
                             main.post {
-                                if (cancelled || network != current) return@post
-                                clearPending()
-                                current = null
-                                readyNetwork = null
-                                events.success(false)
+                                if (!cancelled && readiness.lost(network)) clearPending()
                             }
                         }
                         override fun onAvailable(network: Network) {
@@ -76,15 +68,15 @@ class OpenRemoteNativePlugin : FlutterPlugin, MethodChannel.MethodCallHandler, A
                                 ?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) == true
                             val hasDns = manager.getLinkProperties(network)?.dnsServers?.isNotEmpty() == true
                             main.post {
-                                if (cancelled || network == current) return@post
+                                if (cancelled || !readiness.available(network)) return@post
                                 clearPending()
-                                current = network
-                                readyNetwork = null
                                 MainThreadWatchdog.network(isWifi)
                                 if (hasDns) {
                                     emitReady(network)
                                 } else {
-                                    val fallback = Runnable { emitReady(network) }
+                                    val fallback = Runnable {
+                                        if (!cancelled) readiness.fallback(network)
+                                    }
                                     pendingEmit = fallback
                                     main.postDelayed(fallback, 500)
                                 }

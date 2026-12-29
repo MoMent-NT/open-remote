@@ -350,6 +350,7 @@ void main() {
     await updates.check();
     expect(updates.status, UpdateStatus.available);
     expect(updates.release?.tag, 'v0.1.10');
+    expect(updates.release?.isPreview, isFalse);
     expect(updates.release?.notes, '更新记录');
   });
 
@@ -368,6 +369,7 @@ void main() {
     addTearDown(updates.dispose);
     await updates.check();
     expect(updates.release?.tag, 'v0.2.0');
+    expect(updates.release?.isPreview, isTrue);
   });
 
   test('coalesces simultaneous checks and reports lookup failures', () async {
@@ -2151,6 +2153,7 @@ void main() {
       await updates.check();
       expect(updates.status, UpdateStatus.externalAvailable);
       expect(updates.release?.tag, 'MF0.2.0-B');
+      expect(updates.release?.isPreview, isFalse);
       expect(updates.release?.externalOnly, isTrue);
       expect(updates.release?.notes, 'Line 1 & details\nLine 2');
       expect(
@@ -2294,16 +2297,164 @@ void main() {
     },
   );
 
+  test('#13 仓库更新源将预览版标记为 prerelease，不向默认稳定通道推送', () async {
+    final bytes = await File('../../.github/update-feed.json').readAsBytes();
+    final entries = (jsonDecode(utf8.decode(bytes)) as List).cast<Map>();
+    final preview = entries.singleWhere(
+      (e) => e['tag_name'] == 'MF0.1.1-B.preview.1',
+    );
+    expect(preview['prerelease'], isTrue);
+    expect(preview['draft'], isFalse);
+    expect(preview['external_only'], isTrue);
+    expect(preview['body'], contains('不会推送到常规稳定版更新通道'));
+
+    // Default channel: MF0.1.0-B gets MF0.1.1-B stable, MF0.1.1-B stays current.
+    final from010 = updater(
+      MockClient((_) async => http.Response.bytes(bytes, 200)),
+      installedVersion: 'MF0.1.0-B',
+      previews: false,
+    );
+    addTearDown(from010.dispose);
+    await from010.check();
+    expect(from010.status, UpdateStatus.externalAvailable);
+    expect(from010.release?.tag, 'MF0.1.1-B');
+    expect(from010.release?.isPreview, isFalse);
+
+    final from011 = updater(
+      MockClient((_) async => http.Response.bytes(bytes, 200)),
+      installedVersion: 'MF0.1.1-B',
+      previews: false,
+    );
+    addTearDown(from011.dispose);
+    await from011.check();
+    expect(from011.status, UpdateStatus.current);
+    expect(from011.release, isNull);
+
+    // Preview channel: MF0.1.1-B sees MF0.1.1-B.preview.1.
+    final from011Preview = updater(
+      MockClient((_) async => http.Response.bytes(bytes, 200)),
+      installedVersion: 'MF0.1.1-B',
+      previews: true,
+    );
+    addTearDown(from011Preview.dispose);
+    await from011Preview.check();
+    expect(from011Preview.status, UpdateStatus.externalAvailable);
+    expect(from011Preview.release?.tag, 'MF0.1.1-B.preview.1');
+    expect(from011Preview.release?.isPreview, isTrue);
+  });
+
+  test('#13 MF 默认渠道屏蔽 prerelease 与 .preview. 标识，预览渠道可见', () async {
+    final defaultTagged = updater(
+      MockClient(
+        (_) async => http.Response.bytes(
+          utf8.encode(jsonEncode([release('MF0.2.0-B', preview: true)])),
+          200,
+        ),
+      ),
+      installedVersion: 'MF0.1.1-B',
+      previews: false,
+    );
+    addTearDown(defaultTagged.dispose);
+    await defaultTagged.check();
+    expect(defaultTagged.status, UpdateStatus.current);
+    expect(defaultTagged.release, isNull);
+
+    final previewTagged = updater(
+      MockClient(
+        (_) async => http.Response.bytes(
+          utf8.encode(jsonEncode([release('MF0.2.0-B', preview: true)])),
+          200,
+        ),
+      ),
+      installedVersion: 'MF0.1.1-B',
+      previews: true,
+    );
+    addTearDown(previewTagged.dispose);
+    await previewTagged.check();
+    expect(previewTagged.status, UpdateStatus.available);
+    expect(previewTagged.release?.isPreview, isTrue);
+
+    final defaultUntaggedPreview = updater(
+      MockClient(
+        (_) async => http.Response.bytes(
+          utf8.encode(
+            jsonEncode([
+              {
+                'tag_name': 'MF0.1.1-B.preview.2',
+                'prerelease': false,
+                'draft': false,
+                'external_only': true,
+              },
+            ]),
+          ),
+          200,
+        ),
+      ),
+      installedVersion: 'MF0.1.1-B',
+      previews: false,
+    );
+    addTearDown(defaultUntaggedPreview.dispose);
+    await defaultUntaggedPreview.check();
+    expect(defaultUntaggedPreview.status, UpdateStatus.current);
+    expect(defaultUntaggedPreview.release, isNull);
+  });
+
+  test('#13 Atom 回退与更新清单采用一致的预览版过滤规则', () async {
+    const xml = '''<feed><entry>
+      <link href="https://github.com/MoMent-NT/open-remote/releases/tag/MF0.1.1-B.preview.2"/>
+      <content>Preview notes</content>
+    </entry><entry>
+      <link href="https://github.com/MoMent-NT/open-remote/releases/tag/MF0.1.1-B"/>
+      <content>Stable notes</content>
+    </entry></feed>''';
+    final defaultUpdates = updater(
+      MockClient(
+        (request) async => request.url.path.endsWith('releases.atom')
+            ? http.Response(xml, 200)
+            : http.Response('', 404),
+      ),
+      installedVersion: 'MF0.1.1-B',
+      previews: false,
+    );
+    addTearDown(defaultUpdates.dispose);
+    await defaultUpdates.check();
+    expect(defaultUpdates.status, UpdateStatus.current);
+    expect(defaultUpdates.release, isNull);
+
+    final previewUpdates = updater(
+      MockClient(
+        (request) async => request.url.path.endsWith('releases.atom')
+            ? http.Response(xml, 200)
+            : http.Response('', 404),
+      ),
+      installedVersion: 'MF0.1.1-B',
+      previews: true,
+    );
+    addTearDown(previewUpdates.dispose);
+    await previewUpdates.check();
+    expect(previewUpdates.status, UpdateStatus.externalAvailable);
+    expect(previewUpdates.release?.tag, 'MF0.1.1-B.preview.2');
+    expect(previewUpdates.release?.isPreview, isTrue);
+    expect(previewUpdates.release?.notes, 'Preview notes');
+  });
+
   test(
-    'MF0.1.1-B default updater detects MF0.1.1-B.preview.1 and prefers MF0.1.2-B',
+    'MF preview channel detects preview.2 and prefers MF0.1.2-B stable',
     () async {
       final previewFeed = [
         {
-          'tag_name': 'MF0.1.1-B.preview.1',
-          'prerelease': false,
+          'tag_name': 'MF0.1.1-B.preview.2',
+          'prerelease': true,
           'draft': false,
           'external_only': true,
           'body': '预览版更新',
+        },
+        {
+          'tag_name': 'MF0.1.1-B.preview.1',
+          'prerelease': true,
+          'draft': false,
+          'external_only': true,
+          'body': '上一预览版',
         },
         {
           'tag_name': 'MF0.1.1-B',
@@ -2321,16 +2472,17 @@ void main() {
             headers: {'content-type': 'application/json; charset=utf-8'},
           ),
         ),
-        installedVersion: 'MF0.1.1-B',
-        previews: false,
+        installedVersion: 'MF0.1.1-B.preview.1',
+        previews: true,
       );
       addTearDown(updatesPreview.dispose);
       await updatesPreview.check();
       expect(updatesPreview.status, UpdateStatus.externalAvailable);
-      expect(updatesPreview.release?.tag, 'MF0.1.1-B.preview.1');
+      expect(updatesPreview.release?.tag, 'MF0.1.1-B.preview.2');
+      expect(updatesPreview.release?.isPreview, isTrue);
       expect(
         updatesPreview.releasePageUri.toString(),
-        'https://github.com/MoMent-NT/open-remote/releases/tag/MF0.1.1-B.preview.1',
+        'https://github.com/MoMent-NT/open-remote/releases/tag/MF0.1.1-B.preview.2',
       );
 
       final nextFeed = [
@@ -2351,13 +2503,14 @@ void main() {
             headers: {'content-type': 'application/json; charset=utf-8'},
           ),
         ),
-        installedVersion: 'MF0.1.1-B.preview.1',
+        installedVersion: 'MF0.1.1-B.preview.2',
         previews: false,
       );
       addTearDown(updatesNext.dispose);
       await updatesNext.check();
       expect(updatesNext.status, UpdateStatus.externalAvailable);
       expect(updatesNext.release?.tag, 'MF0.1.2-B');
+      expect(updatesNext.release?.isPreview, isFalse);
     },
   );
 }

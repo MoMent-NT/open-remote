@@ -213,7 +213,7 @@ func (n *node) outgoing(ctx context.Context, w *worker, p identity) error {
 	var remote *wire
 	var scope context.Context
 	if link != nil {
-		remote, scope = link.presence, link.ctx
+		remote, scope = link.presence, link.sessionCtx
 	}
 	n.mu.Unlock()
 	if remote == nil || (address != "" && fresh) {
@@ -492,9 +492,11 @@ func (n *node) exchange(w *worker, c *wire, grant message, host bool, slot *desk
 	}()
 	ticker := time.NewTicker(8 * time.Second)
 	defer ticker.Stop()
+	// 解绑取消跨网会话后仍向本地助手发送结束通知。
 	for {
 		select {
 		case <-ctx.Done():
+			_ = w.write(n.ctx, message{Kind: "end"})
 			return nil
 		case <-replace:
 			end := message{Kind: "end", ErrorCode: proto.ErrTakenOver}
@@ -505,11 +507,11 @@ func (n *node) exchange(w *worker, c *wire, grant message, host bool, slot *desk
 			_ = c.write(message{Kind: "end", ErrorCode: m.ErrorCode})
 			return nil
 		case m := <-end:
-			_ = w.write(ctx, message{Kind: "end", ErrorCode: m.ErrorCode})
+			_ = w.write(n.ctx, message{Kind: "end", ErrorCode: m.ErrorCode})
 			return nil
 		case <-ticker.C:
-
 			if c.write(message{Kind: "ping"}) != nil {
+				_ = w.write(n.ctx, message{Kind: "end"})
 				return nil
 			}
 		}

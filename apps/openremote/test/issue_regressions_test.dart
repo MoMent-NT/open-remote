@@ -4,6 +4,7 @@
 // Third-party materials retain their own licenses. See THIRD_PARTY.md.
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart'
@@ -161,6 +162,29 @@ void main() {
     state.stopSharedHostFilesForTest(shareHost);
     expect(shareFiles.stopped, isTrue);
     expect(lanFiles.stopped, isFalse);
+  });
+
+  testWidgets('#14 启动早于界面挂载时仍显示旧配对冲突和重新配对提示', (tester) async {
+    final peer = LanPeer('c' * 32, 'LegacyPC', 'windows', 'b' * 64);
+    final (bridge, state, _) = await createState(tester, initialPrefs: {
+      'lan.pairs.v1': [jsonEncode(peer.saved)],
+      'lan.revoked.v1': [jsonEncode({
+        ...peer.identity,
+        'at': DateTime.now().millisecondsSinceEpoch,
+      })],
+    });
+    addTearDown(state.dispose);
+    expect(bridge.commands.single['peers'], isEmpty);
+    expect(bridge.commands.single.containsKey('revoked'), isFalse);
+    installLanDialogs(state);
+    await tester.pumpWidget(wrap(state, const Locale('zh'), const SizedBox.shrink()));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('LegacyPC'), findsOneWidget);
+    expect(find.textContaining('请重新配对'), findsOneWidget);
+    await tester.tap(find.text('好'));
+    await tester.pumpAndSettle();
+    expect(state.lan.conflictedPairs, contains(peer.id));
+    expect(state.lan.paired, isEmpty);
   });
 
   for (final locale in [const Locale('zh'), const Locale('en')]) {

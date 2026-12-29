@@ -127,13 +127,18 @@ class _UpdateDialogState extends State<_UpdateDialog>
         status == UpdateStatus.externalAvailable && release != null;
     final available =
         (status == UpdateStatus.available || external) && release != null;
-    final title = updates == null || available
+    final preview = available && release.isPreview;
+    final title = preview
+        ? s.updatePreview
+        : updates == null || available
         ? s.updateTitle
         : status == UpdateStatus.current
         ? s.updateCurrent
         : s.checkUpdate;
     final subtitle = updates == null
         ? s.updateVersion('v0.2.0 (42)')
+        : preview
+        ? release.tag
         : external
         ? s.updateAvailableVersion(release.tag)
         : available
@@ -298,13 +303,25 @@ class _UpdateDialogState extends State<_UpdateDialog>
                             horizontal: compact ? ORSpace.lg : 20,
                             vertical: compact ? ORSpace.md : 18,
                           ),
-                          child: ReleaseNotesMarkdown(
-                            data: notes,
-                            style: t.body.copyWith(
-                              color: c.textSecondary,
-                              fontSize: 13.5,
-                              height: 1.75,
-                            ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              if (preview &&
+                                  updates != null &&
+                                  !updates.updateRequired &&
+                                  !updates.installedYanked) ...[
+                                Text(s.updatePreviewNotice, style: t.body),
+                                const SizedBox(height: ORSpace.md),
+                              ],
+                              ReleaseNotesMarkdown(
+                                data: notes,
+                                style: t.body.copyWith(
+                                  color: c.textSecondary,
+                                  fontSize: 13.5,
+                                  height: 1.75,
+                                ),
+                              ),
+                            ],
                           ),
                         ),
                       ),
@@ -1050,7 +1067,14 @@ class _UpdatePageState extends State<UpdatePage> {
                   s.updateMinimum(updates.minimumVersion.toString()),
                   style: t.headline,
                 ),
-              Text(message, style: t.headline),
+              if (release != null && release.isPreview) ...[
+                Text('${s.updatePreview} ${release.tag}', style: t.headline),
+                if (!updates.updateRequired && !updates.installedYanked) ...[
+                  const SizedBox(height: ORSpace.sm),
+                  Text(s.updatePreviewNotice, style: t.body),
+                ],
+              ] else
+                Text(message, style: t.headline),
               if (notes.isNotEmpty) ...[
                 const SizedBox(height: ORSpace.md),
                 ReleaseNotesMarkdown(

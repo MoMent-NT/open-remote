@@ -1,10 +1,10 @@
 [
   {
     "tag_name": "MF0.1.1-B.preview.1",
-    "prerelease": false,
+    "prerelease": true,
     "draft": false,
     "external_only": true,
-    "body": "### MF0.1.1-B.preview.1（预览版）\n\n- 修复手机端由 Wi-Fi 切为流量后难以重新识别跨网设备的问题（ref #11）\n- Cloudflare 信令房间支持 `X-OpenRemote-Slot` 同槽位重连替换，立即踢掉断网残留的僵尸连接并通知对端，避免满员阻塞\n- Go 核心新增 `network-changed`、`blind-refresh` 与 WebSocket Ping 活性探测，切换网络时自动清理旧局域网缓存并加速重连，且不中断活动中的临时协助\n- Android 原生网络监听收敛至主线程并在 DNS 就绪后上报可用状态，Flutter 侧同步透传网络变化与手动刷新\n- 提示：跨网信令服务端 `openremote.m2nt.xyz` 已同步更新",
+    "body": "### MF0.1.1-B.preview.1（预览版）\n\n这是可选的预览版，不会推送到常规稳定版更新通道；需要测试的用户可在预览版通道或前往 GitHub Releases 手动下载。常规用户将继续停留在稳定版 MF0.1.1-B（仍在使用 MF0.1.0-B 的用户会收到 MF0.1.1-B 稳定版更新）。\n\n- 修复手机端由 Wi-Fi 切为流量后难以重新识别跨网设备的问题（ref #11）\n- Cloudflare 信令房间支持 `X-OpenRemote-Slot` 同槽位重连替换，立即踢掉断网残留的僵尸连接并通知对端，避免满员阻塞\n- Go 核心新增 `network-changed`、`blind-refresh` 与 WebSocket Ping 活性探测，切换网络时自动清理旧局域网缓存并加速重连，且不中断活动中的临时协助\n- Android 原生网络监听收敛至主线程并在 DNS 就绪后上报可用状态，Flutter 侧同步透传网络变化与手动刷新\n- 提示：跨网信令服务端 `openremote.m2nt.xyz` 已同步更新",
     "assets": [
       {
         "name": "open-remote-windows-x64.zip",

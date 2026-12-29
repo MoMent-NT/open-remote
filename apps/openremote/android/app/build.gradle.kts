@@ -66,7 +66,7 @@ android {
         // You can force using the value of versionCode by specifying the `-P force-version-code-ignoring-abi=true`
         // flag during build.
         versionCode = flutter.versionCode
-        versionName = "MF0.1.1-B.preview.1"
+        versionName = "MF0.1.1-B.preview.2"
     }
 
     val releaseSigning = signingConfigs.create("stableRelease") {

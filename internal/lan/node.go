@@ -329,6 +329,9 @@ func (n *node) clearPeerLocked(id string, keep *wire) (peer identity, ok bool, a
 	delete(n.blind.links, id)
 	if link != nil {
 		if keep != nil {
+			if link.cancelSessions != nil {
+				link.cancelSessions()
+			}
 			link.presence = nil
 		} else {
 			link.stop()

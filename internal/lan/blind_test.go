@@ -9,12 +9,14 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"github.com/pepedd864/open-remote/internal/blindsignal"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -376,6 +378,20 @@ func TestBlindSessionRunsOverTheRendezvous(t *testing.T) {
 	testBlindSession(t, a, b, false)
 }
 
+func TestBlindPairedSessionNetworkChange(t *testing.T) {
+	for _, finish := range []string{"end", "disconnect", "forget"} {
+		t.Run(finish, func(t *testing.T) {
+			relay, server := newBlindRelay(t)
+			a, b := blindFixture(t, "a", "windows", true), blindFixture(t, "b", "windows", true)
+			enableBlind(t, a, server)
+			enableBlind(t, b, server)
+			blindPair(t, a, b)
+			p, _ := a.peer(b.self.ID)
+			exerciseDesktopChange(t, a, b, false, p.token, false, relay, finish)
+		})
+	}
+}
+
 func TestBlindLiveSite(t *testing.T) {
 	origin := os.Getenv("OPENREMOTE_TEST_BLIND_ORIGIN")
 	if origin == "" {
@@ -563,6 +579,11 @@ func testTemporaryDesktop(t *testing.T, a, b fixture, live bool) {
 	}
 }
 func exerciseDesktop(t *testing.T, a, b fixture, live bool, access string, temporary bool) {
+	t.Helper()
+	exerciseDesktopChange(t, a, b, live, access, temporary, nil, "")
+}
+
+func exerciseDesktopChange(t *testing.T, a, b fixture, live bool, access string, temporary bool, relay *blindRelay, finish string) {
 	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	defer cancel()
 	host, err := sig.DialAuthorized(ctx, b.origin, "account/host", b.hostToken)
@@ -606,7 +627,7 @@ func exerciseDesktop(t *testing.T, a, b fixture, live bool, access string, tempo
 		t.Fatal("request scope", req)
 	}
 	mode := proto.ModeView
-	if temporary {
+	if temporary || relay != nil {
 		mode = proto.ModeControl
 	}
 	if err = sig.Write(ctx, host, message{Kind: "approval", Mode: mode, Audio: !temporary}); err != nil {
@@ -632,14 +653,18 @@ func exerciseDesktop(t *testing.T, a, b fixture, live bool, access string, tempo
 	}
 	h, v := pc(must("host", "accepted")), pc(must("viewer", "accepted"))
 	opened := make(chan struct{})
+	afterChange := make(chan struct{})
 	dc, err := h.CreateDataChannel("check", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	v.OnDataChannel(func(remote *webrtc.DataChannel) {
 		remote.OnMessage(func(m webrtc.DataChannelMessage) {
-			if string(m.Data) == "openremote-test" {
+			switch string(m.Data) {
+			case "openremote-test":
 				close(opened)
+			case "after-change":
+				close(afterChange)
 			}
 		})
 	})
@@ -674,6 +699,53 @@ func exerciseDesktop(t *testing.T, a, b fixture, live bool, access string, tempo
 	case <-opened:
 	case <-ctx.Done():
 		t.Fatal("no channel over the rendezvous")
+	}
+	if relay != nil {
+		// 分别重建主控端和被控端的在线状态。
+		for _, pair := range [][2]fixture{{a, b}, {b, a}} {
+			f, peer := pair[0], pair[1]
+			f.networkChanged(true)
+			requirePresence(t, f, peer, false)
+			requirePresence(t, f, peer, true)
+			f.refreshBlind(false)
+		}
+		if err := dc.SendText("after-change"); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-afterChange:
+		case <-time.After(3 * time.Second):
+			t.Fatal("网络变化后数据通道不再传输")
+		}
+		// 独立检查会话信令，数据通道本身不会随测试助手自动关闭。
+		relay.mu.Lock()
+		var session []*websocket.Conn
+		for room, conns := range relay.rooms {
+			if len(relay.slots[room]) == 0 && len(conns) == 2 {
+				session = slices.Clone(conns)
+			}
+		}
+		relay.mu.Unlock()
+		if len(session) != 2 {
+			t.Fatal("会话信令连接已断开")
+		}
+		endCtx, endCancel := context.WithTimeout(ctx, 3*time.Second)
+		defer endCancel()
+		switch finish {
+		case "end":
+			if err := sig.Write(endCtx, host, message{Kind: "end", ErrorCode: proto.ErrTakenOver}); err != nil {
+				t.Fatal(err)
+			}
+		case "disconnect":
+			session[0].CloseNow()
+		case "forget":
+			b.forget(a.self.ID)
+		}
+		m, err := sig.Read(endCtx, viewer)
+		if err != nil || m.Kind != "end" || finish == "end" && m.ErrorCode != proto.ErrTakenOver {
+			t.Fatalf("会话未正确结束: %+v %v", m, err)
+		}
+		return
 	}
 	if temporary {
 		b.mu.Lock()
@@ -1301,6 +1373,70 @@ func TestBlindNetworkChangedOfflineThenOnline(t *testing.T) {
 
 	phone.networkChanged(true)
 	requirePresence(t, phone, pc, true)
+}
+
+type dnsTransport struct {
+	http.RoundTripper
+	offline atomic.Bool
+	failed  chan struct{}
+}
+
+func (d *dnsTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if d.offline.Load() {
+		select {
+		case d.failed <- struct{}{}:
+		default:
+		}
+		return nil, &net.DNSError{Err: "no DNS", Name: req.URL.Hostname(), IsTemporary: true}
+	}
+	return d.RoundTripper.RoundTrip(req)
+}
+
+func TestBlindLateDNSWakesFailedPresence(t *testing.T) {
+	for _, offline := range []bool{false, true} {
+		_, server := newBlindRelay(t)
+		phone, pc := blindFixture(t, "a", "android", false), blindFixture(t, "b", "windows", true)
+		dns := &dnsTransport{RoundTripper: server.Client().Transport, failed: make(chan struct{}, 1)}
+		if err := phone.startBlind(server.URL, &http.Client{Transport: dns}); err != nil {
+			t.Fatal(err)
+		}
+		enableBlind(t, pc, server)
+		blindPair(t, phone, pc)
+		if offline {
+			phone.networkChanged(false)
+			requirePresence(t, phone, pc, false)
+		}
+		dns.offline.Store(true)
+		phone.networkChanged(true)
+		if !offline {
+			requirePresence(t, phone, pc, false)
+		}
+		select {
+		case <-dns.failed:
+		case <-time.After(3 * time.Second):
+			t.Fatal("未触发 DNS 失败")
+		}
+		phone.mu.Lock()
+		old := phone.blind.links[pc.self.ID].ctx
+		phone.seenAt[pc.self.ID] = time.Now()
+		phone.mu.Unlock()
+		dns.offline.Store(false)
+		phone.refreshBlind(false)
+		if old.Err() == nil {
+			t.Fatal("未唤醒正在等待重试的连接")
+		}
+		requirePresence(t, phone, pc, true)
+		phone.mu.Lock()
+		healthy := phone.blind.links[pc.self.ID].ctx
+		phone.mu.Unlock()
+		phone.refreshBlind(false)
+		phone.mu.Lock()
+		_, fresh := phone.seenAt[pc.self.ID]
+		phone.mu.Unlock()
+		if healthy.Err() != nil || !fresh {
+			t.Fatal("DNS 补报中断了健康连接或清除了局域网状态")
+		}
+	}
 }
 
 func TestBlindRefreshProbesHealthyAndWakesOffline(t *testing.T) {

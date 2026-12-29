@@ -4,3 +4,4 @@
 // Third-party materials retain their own licenses. See THIRD_PARTY.md.
 
 Stream<bool> watchNetworkPath() => const Stream.empty();
+Stream<void> watchDnsReady() => const Stream.empty();

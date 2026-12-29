@@ -69,6 +69,9 @@ type blindInvitationState struct {
 }
 
 type blindLink struct {
+	// 会话跟随配对生命周期，在线状态连接可以单独重建。
+	sessionCtx     context.Context
+	cancelSessions context.CancelFunc
 	room      string
 	ctx       context.Context
 	cancel    context.CancelFunc
@@ -100,6 +103,14 @@ func (n *node) emitIf(ctx context.Context, e event) {
 }
 
 func (l *blindLink) stop() {
+	l.stopPresence()
+	if l.cancelSessions != nil {
+		l.cancelSessions()
+		l.sessionCtx, l.cancelSessions = nil, nil
+	}
+}
+
+func (l *blindLink) stopPresence() {
 	if l.cancel != nil {
 		l.cancel()
 	}
@@ -161,9 +172,12 @@ func (n *node) startLinkLocked(p identity, l *blindLink) {
 	if b.site == nil || p.Pin == n.self.Pin || !b.host && !hostPlatform(p.Platform) {
 		return
 	}
+	if l.sessionCtx == nil {
+		l.sessionCtx, l.cancelSessions = context.WithCancel(b.ctx)
+		l.pending = make(chan struct{}, 4)
+	}
 	l.ctx, l.cancel = context.WithCancel(b.ctx)
 	l.probe = make(chan struct{}, 1)
-	l.pending = make(chan struct{}, 4)
 	l.unpairAck = make(chan struct{}, 1)
 	go n.blindPresence(l.ctx, b.site, l, p)
 }
@@ -477,7 +491,7 @@ func (n *node) blindPresence(ctx context.Context, site *blindsignal.Site, l *bli
 			}
 			l.presence = w
 			probeCh := l.probe
-			slots := l.pending
+			slots, sessions, unpairAck := l.pending, l.sessionCtx, l.unpairAck
 			n.mu.Unlock()
 			defer func() {
 				n.mu.Lock()
@@ -559,7 +573,7 @@ func (n *node) blindPresence(ctx context.Context, site *blindsignal.Site, l *bli
 					return nil
 				case "unpaired":
 					select {
-					case l.unpairAck <- struct{}{}:
+					case unpairAck <- struct{}{}:
 					default:
 					}
 					return nil
@@ -571,7 +585,7 @@ func (n *node) blindPresence(ctx context.Context, site *blindsignal.Site, l *bli
 					case slots <- struct{}{}:
 						go func(ticket string) {
 							defer func() { <-slots }()
-							n.acceptBlindSession(ctx, site, p, ticket)
+							n.acceptBlindSession(sessions, site, p, ticket)
 						}(m.Ticket)
 					default:
 						return errDenied
@@ -655,7 +669,7 @@ func (n *node) networkChanged(online bool) {
 				"kind": "blind-presence", "id": p.ID, "token": p.token, "online": false, "usage": "", "origin": origin,
 			})
 		}
-		l.stop()
+		l.stopPresence()
 		if ok {
 			toRestart = append(toRestart, linkRestart{id: id, peer: p, link: l})
 		}
@@ -726,7 +740,7 @@ func (n *node) refreshBlind(force bool) {
 			}
 			continue
 		}
-		l.stop()
+		l.stopPresence()
 		toRestart = append(toRestart, linkRestart{id: id, peer: p, link: l})
 	}
 	var revokes []*revokedPeer
