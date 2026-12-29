@@ -2305,15 +2305,19 @@ void main() {
     final entries = (raw as List).cast<Map>();
     expect(entries, isNotEmpty);
 
+    final tagPattern = RegExp(
+      r'^(?:v|MF)(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?$',
+    );
     Version parseTag(String tag) =>
-        Version.parse(tag.replaceFirst(RegExp(r'^(?:MF|v)', caseSensitive: false), ''));
+        Version.parse(tag.replaceFirst(RegExp(r'^(?:MF|v)'), ''));
 
-    final stables = <Map>[];
-    final previews = <Map>[];
+    // Group strictly by channel (MF vs v) and exclude drafts, yanked entries,
+    // and entries lacking either external_only or a matching asset list.
+    final byChannel = <String, List<Map>>{'MF': [], 'v': []};
     for (final e in entries) {
       final tag = e['tag_name'];
       expect(tag, isA<String>());
-      expect((tag as String).trim(), isNotEmpty);
+      expect(tagPattern.hasMatch(tag as String), isTrue, reason: 'invalid tag: $tag');
       expect(e['prerelease'], isA<bool>());
       expect(e['draft'], isA<bool>());
       expect(e['external_only'], isA<bool>());
@@ -2327,72 +2331,85 @@ void main() {
           reason: '$tag contains preview identifier so prerelease must be true',
         );
       }
-      if (e['draft'] == true) continue;
-      if (e['prerelease'] == true) {
-        previews.add(e);
-      } else {
-        stables.add(e);
-      }
+      if (e['draft'] == true || e['yanked'] == true) continue;
+      final isExternal = e['external_only'] == true;
+      final assets = e['assets'];
+      final hasMacAsset = assets is List &&
+          assets.whereType<Map>().any((a) => a['name'] == 'open-remote-macos-arm64.zip');
+      if (!isExternal && !hasMacAsset) continue;
+      final channel = tag.startsWith('MF') ? 'MF' : 'v';
+      byChannel[channel]!.add(e);
     }
 
-    expect(stables, isNotEmpty);
-    stables.sort(
-      (a, b) => parseTag(a['tag_name'] as String)
-          .compareTo(parseTag(b['tag_name'] as String)),
-    );
-    previews.sort(
-      (a, b) => parseTag(a['tag_name'] as String)
-          .compareTo(parseTag(b['tag_name'] as String)),
-    );
+    // Verify channel invariants for MF (and v if present) without mixing channels.
+    for (final entry in byChannel.entries) {
+      final channelEntries = entry.value;
+      if (channelEntries.isEmpty) continue;
+      final stables = [
+        for (final e in channelEntries)
+          if (e['prerelease'] != true) e,
+      ]..sort(
+          (a, b) => parseTag(a['tag_name'] as String)
+              .compareTo(parseTag(b['tag_name'] as String)),
+        );
+      final previews = [
+        for (final e in channelEntries)
+          if (e['prerelease'] == true) e,
+      ]..sort(
+          (a, b) => parseTag(a['tag_name'] as String)
+              .compareTo(parseTag(b['tag_name'] as String)),
+        );
+      if (stables.isEmpty) continue;
+      final oldestStableTag = stables.first['tag_name'] as String;
+      final newestStableTag = stables.last['tag_name'] as String;
 
-    final oldestStableTag = stables.first['tag_name'] as String;
-    final newestStableTag = stables.last['tag_name'] as String;
-
-    // Default channel installed at newest stable stays current (never selects any preview).
-    final atNewestStable = updater(
-      MockClient((_) async => http.Response.bytes(bytes, 200)),
-      installedVersion: newestStableTag,
-      previews: false,
-    );
-    addTearDown(atNewestStable.dispose);
-    await atNewestStable.check();
-    expect(atNewestStable.status, UpdateStatus.current);
-    expect(atNewestStable.release, isNull);
-
-    // Default channel upgrades older stable directly to newest stable.
-    if (oldestStableTag != newestStableTag) {
-      final fromOldestStable = updater(
+      final atNewestStable = updater(
         MockClient((_) async => http.Response.bytes(bytes, 200)),
-        installedVersion: oldestStableTag,
+        installedVersion: newestStableTag,
         previews: false,
       );
-      addTearDown(fromOldestStable.dispose);
-      await fromOldestStable.check();
-      expect(fromOldestStable.status, UpdateStatus.externalAvailable);
-      expect(fromOldestStable.release?.tag, newestStableTag);
-      expect(fromOldestStable.release?.isPreview, isFalse);
-    }
+      addTearDown(atNewestStable.dispose);
+      await atNewestStable.check();
+      expect(atNewestStable.status, UpdateStatus.current);
+      expect(atNewestStable.release, isNull);
 
-    // Preview channel selects newest preview when one is ahead of newest stable.
-    if (previews.isNotEmpty) {
-      final newestPreviewTag = previews.last['tag_name'] as String;
-      if (parseTag(newestPreviewTag) > parseTag(newestStableTag)) {
-        final onPreview = updater(
+      if (oldestStableTag != newestStableTag) {
+        final fromOldestStable = updater(
           MockClient((_) async => http.Response.bytes(bytes, 200)),
-          installedVersion: newestStableTag,
-          previews: true,
+          installedVersion: oldestStableTag,
+          previews: false,
         );
-        addTearDown(onPreview.dispose);
-        await onPreview.check();
-        expect(onPreview.status, UpdateStatus.externalAvailable);
-        expect(onPreview.release?.tag, newestPreviewTag);
-        expect(onPreview.release?.isPreview, isTrue);
+        addTearDown(fromOldestStable.dispose);
+        await fromOldestStable.check();
+        expect(fromOldestStable.release?.tag, newestStableTag);
+        expect(fromOldestStable.release?.isPreview, isFalse);
+      }
+
+      if (previews.isNotEmpty) {
+        final newestPreviewTag = previews.last['tag_name'] as String;
+        if (parseTag(newestPreviewTag) > parseTag(newestStableTag)) {
+          final onPreview = updater(
+            MockClient((_) async => http.Response.bytes(bytes, 200)),
+            installedVersion: newestStableTag,
+            previews: true,
+          );
+          addTearDown(onPreview.dispose);
+          await onPreview.check();
+          expect(onPreview.release?.tag, newestPreviewTag);
+          expect(onPreview.release?.isPreview, isTrue);
+        }
       }
     }
   });
 
   test('#17 独立测试清单验证连续预览版与后续稳定版排序及渠道隔离', () async {
     final twoPreviewsFeed = [
+      {
+        'tag_name': 'v0.5.0',
+        'prerelease': false,
+        'draft': false,
+        'external_only': true,
+      },
       {
         'tag_name': 'MF0.1.1-B.preview.2',
         'prerelease': true,

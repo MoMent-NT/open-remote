@@ -405,11 +405,11 @@ extension LanState on AppState {
     }
   }
 
-  Future<UnpairResult> forgetLan(String id) async {
+  Future<UnpairResult> forgetLan(String id, {bool notifyPeer = true}) async {
     if (_toolRequest?.lanId == id) _answerHostTool(incomingTool, false);
     if (_handoff?.id == id) _answerHandoff('deny');
     _lanWorkers['terminal:$id']?.stop();
-    return lan.forget(id);
+    return lan.forget(id, notifyPeer: notifyPeer);
   }
 
   void _stopLanWorkers() {

@@ -2032,6 +2032,8 @@ Widget? lanDeviceAction(
   );
 }
 
+enum _ConflictFailureKind { localSave, cleanupSave }
+
 class _PairConflictDialog extends StatefulWidget {
   const _PairConflictDialog({required this.state});
   final AppState state;
@@ -2042,7 +2044,7 @@ class _PairConflictDialog extends StatefulWidget {
 
 class _PairConflictDialogState extends State<_PairConflictDialog> {
   final _deferred = <String>{};
-  final _failedPeers = <String, LanPeer>{};
+  final _failedPeers = <String, (LanPeer, _ConflictFailureKind)>{};
   String? _busyId;
 
   LanDirectory get _lan => widget.state.lan;
@@ -2050,7 +2052,7 @@ class _PairConflictDialogState extends State<_PairConflictDialog> {
   Map<String, LanPeer> get _visiblePeers => {
     for (final p in _lan.conflictedPairs.values)
       if (!_deferred.contains(p.id)) p.id: p,
-    ..._failedPeers,
+    for (final entry in _failedPeers.entries) entry.key: entry.value.$1,
   };
 
   void _closeIfEmpty() {
@@ -2083,8 +2085,8 @@ class _PairConflictDialogState extends State<_PairConflictDialog> {
 
   Future<void> _remove(LanPeer peer) async {
     final s = S.of(context);
-    final isRetry = _failedPeers.containsKey(peer.id);
-    if (!isRetry) {
+    final failed = _failedPeers[peer.id]?.$2;
+    if (failed == null) {
       final confirmed = await _confirm(
         context,
         s.lanConflictRemoveTitle,
@@ -2096,36 +2098,51 @@ class _PairConflictDialogState extends State<_PairConflictDialog> {
     }
     setState(() => _busyId = peer.id);
     try {
-      var result = await widget.state.forgetLan(peer.id);
-      while (!result.localSaved) {
+      var cleanupSaved = false;
+      if (failed == _ConflictFailureKind.cleanupSave) {
+        cleanupSaved = await _lan.retryRevokeSave(peer.id);
+      } else {
+        var result = await widget.state.forgetLan(peer.id, notifyPeer: false);
+        while (!result.localSaved) {
+          if (!mounted) return;
+          final retry = await _confirm(
+            context,
+            s.lanConflictRemoveTitle,
+            s.lanUnpairSaveFailed,
+            s.retry,
+            danger: true,
+          );
+          if (!mounted) return;
+          if (!retry) {
+            setState(
+              () => _failedPeers[peer.id] = (peer, _ConflictFailureKind.localSave),
+            );
+            return;
+          }
+          result = await widget.state.forgetLan(peer.id, notifyPeer: false);
+        }
+        cleanupSaved = result.revokeSaved;
+      }
+      while (!cleanupSaved) {
         if (!mounted) return;
-        final retry = await _confirm(
+        final retryCleanup = await _confirm(
           context,
           s.lanConflictRemoveTitle,
-          s.lanUnpairSaveFailed,
+          s.lanConflictCleanupSaveFailed,
           s.retry,
           danger: true,
         );
         if (!mounted) return;
-        if (!retry) {
-          setState(() => _failedPeers[peer.id] = peer);
+        if (!retryCleanup) {
+          setState(
+            () => _failedPeers[peer.id] = (peer, _ConflictFailureKind.cleanupSave),
+          );
           return;
         }
-        result = await widget.state.forgetLan(peer.id);
+        cleanupSaved = await _lan.retryRevokeSave(peer.id);
       }
       if (!mounted) return;
       setState(() => _failedPeers.remove(peer.id));
-      if (!result.revokeSaved) {
-        final retryNotify = await _confirm(
-          context,
-          s.lanConflictRemoveTitle,
-          s.lanUnpairNotifySaveFailed,
-          s.retry,
-        );
-        if (retryNotify) {
-          await _lan.retryRevokeSave(peer.id);
-        }
-      }
     } finally {
       if (mounted) setState(() => _busyId = null);
     }
@@ -2178,10 +2195,12 @@ class _PairConflictDialogState extends State<_PairConflictDialog> {
                               fontWeight: FontWeight.w600,
                             ),
                           ),
-                          if (_failedPeers.containsKey(p.id)) ...[
+                          if (_failedPeers[p.id]?.$2 case final failure?) ...[
                             const SizedBox(height: 6),
                             Text(
-                              s.lanUnpairSaveFailed,
+                              failure == _ConflictFailureKind.cleanupSave
+                                  ? s.lanConflictCleanupSaveFailed
+                                  : s.lanUnpairSaveFailed,
                               style: context.or.text.caption.copyWith(
                                 color: context.or.colors.danger,
                               ),

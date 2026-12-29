@@ -1343,7 +1343,7 @@ class LanDirectory with WidgetsBindingObserver {
     return true;
   }
 
-  Future<UnpairResult> forget(String id) async {
+  Future<UnpairResult> forget(String id, {bool notifyPeer = true}) async {
     final p = paired[id] ?? pendingUnpairSave[id] ?? conflictedPairs[id];
     final hadActive = paired.containsKey(id);
     if (hadActive && p != null) {
@@ -1352,11 +1352,11 @@ class LanDirectory with WidgetsBindingObserver {
         id: p.id,
         pin: p.pin,
         platform: p.platform,
-        room: p._blindRoom ?? '',
+        room: notifyPeer ? (p._blindRoom ?? '') : '',
         at: DateTime.now(),
         seq: ++_opSeq,
         localSaved: false,
-        delivered: false,
+        delivered: !notifyPeer,
       );
       _revoked.remove(id);
       _revoked[id] = rev;
@@ -1368,11 +1368,13 @@ class LanDirectory with WidgetsBindingObserver {
         if (evictKey == null) break;
         _revoked.remove(evictKey);
       }
-      _bridge?.send({
-        'kind': 'forget',
-        'id': id,
-        if (addresses.isNotEmpty) 'addresses': addresses,
-      });
+      if (notifyPeer) {
+        _bridge?.send({
+          'kind': 'forget',
+          'id': id,
+          if (addresses.isNotEmpty) 'addresses': addresses,
+        });
+      }
       _applyForgetMemory(id, remote: false);
     } else if (conflictedPairs.remove(id) != null) {
       if (recent.any((r) => r.id == id)) {
@@ -1384,18 +1386,26 @@ class LanDirectory with WidgetsBindingObserver {
         _revoked[id] = existingRevoked.copyWith(
           seq: ++_opSeq,
           localSaved: false,
+          delivered: notifyPeer ? null : true,
+          room: notifyPeer ? null : '',
         );
       } else if (p != null) {
         _revoked[id] = _RevokedPeer(
           id: p.id,
           pin: p.pin,
           platform: p.platform,
-          room: p._blindRoom ?? '',
+          room: notifyPeer ? (p._blindRoom ?? '') : '',
           at: DateTime.now(),
           seq: ++_opSeq,
           localSaved: false,
-          delivered: false,
+          delivered: !notifyPeer,
         );
+      }
+    } else if (!notifyPeer) {
+      final existingRevoked = _revoked[id];
+      if (existingRevoked != null &&
+          (!existingRevoked.delivered || existingRevoked.room.isNotEmpty)) {
+        _revoked[id] = existingRevoked.copyWith(delivered: true, room: '');
       }
     }
     return _persistUnpair(id, p);
@@ -1894,11 +1904,16 @@ class _RevokedPeer {
   final bool localSaved;
   final bool delivered;
 
-  _RevokedPeer copyWith({int? seq, bool? localSaved, bool? delivered}) => _RevokedPeer(
+  _RevokedPeer copyWith({
+    String? room,
+    int? seq,
+    bool? localSaved,
+    bool? delivered,
+  }) => _RevokedPeer(
     id: id,
     pin: pin,
     platform: platform,
-    room: room,
+    room: room ?? this.room,
     at: at,
     seq: seq ?? this.seq,
     localSaved: localSaved ?? this.localSaved,
