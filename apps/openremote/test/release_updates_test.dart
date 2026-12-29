@@ -2300,13 +2300,13 @@ void main() {
   test('#13 仓库更新源将预览版标记为 prerelease，不向默认稳定通道推送', () async {
     final bytes = await File('../../.github/update-feed.json').readAsBytes();
     final entries = (jsonDecode(utf8.decode(bytes)) as List).cast<Map>();
-    final preview = entries.singleWhere(
-      (e) => e['tag_name'] == 'MF0.1.1-B.preview.1',
-    );
-    expect(preview['prerelease'], isTrue);
-    expect(preview['draft'], isFalse);
-    expect(preview['external_only'], isTrue);
-    expect(preview['body'], contains('不会推送到常规稳定版更新通道'));
+    for (final previewTag in ['MF0.1.1-B.preview.2', 'MF0.1.1-B.preview.1']) {
+      final preview = entries.singleWhere((e) => e['tag_name'] == previewTag);
+      expect(preview['prerelease'], isTrue);
+      expect(preview['draft'], isFalse);
+      expect(preview['external_only'], isTrue);
+      expect(preview['body'], contains('不会推送到常规稳定版更新通道'));
+    }
 
     // Default channel: MF0.1.0-B gets MF0.1.1-B stable, MF0.1.1-B stays current.
     final from010 = updater(
@@ -2330,7 +2330,7 @@ void main() {
     expect(from011.status, UpdateStatus.current);
     expect(from011.release, isNull);
 
-    // Preview channel: MF0.1.1-B sees MF0.1.1-B.preview.1.
+    // Preview channel: MF0.1.1-B sees MF0.1.1-B.preview.2.
     final from011Preview = updater(
       MockClient((_) async => http.Response.bytes(bytes, 200)),
       installedVersion: 'MF0.1.1-B',
@@ -2339,7 +2339,7 @@ void main() {
     addTearDown(from011Preview.dispose);
     await from011Preview.check();
     expect(from011Preview.status, UpdateStatus.externalAvailable);
-    expect(from011Preview.release?.tag, 'MF0.1.1-B.preview.1');
+    expect(from011Preview.release?.tag, 'MF0.1.1-B.preview.2');
     expect(from011Preview.release?.isPreview, isTrue);
   });
 
