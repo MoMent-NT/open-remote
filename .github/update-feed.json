@@ -28,10 +28,6 @@
       {
         "name": "open-remote-windows-x64.zip",
         "sha256": "a303dfbe0fb65f725626d3b234e7c66c64fe04b2a9dbe8561da406a0e9526cee"
-      },
-      {
-        "name": "open-remote-android.apk",
-        "sha256": "a202fda42e70e23a29dfb293af8d79c23d8d4fc742d2cd0f2394b840f051cf2c"
       }
     ]
   },
@@ -45,10 +41,6 @@
       {
         "name": "open-remote-windows-x64.zip",
         "sha256": "d53dcad455a91ae1e2471a82bf4a2cec15074252fc454d40661463388e5478db"
-      },
-      {
-        "name": "open-remote-android.apk",
-        "sha256": "1ae923b5cdddb3466ca94f2186b1f3ccc5d09a7ddd070363471c397a0c0dd3ab"
       }
     ]
   },
@@ -62,10 +54,6 @@
       {
         "name": "open-remote-windows-x64.zip",
         "sha256": "85852bc19f169c8739024991ba9f885dd281c56b7563c4d8e0d5549437da339f"
-      },
-      {
-        "name": "open-remote-android.apk",
-        "sha256": "9a56c81a9a54a85a3967a668cee3fbb6be27508520f4985a890417f007a1b528"
       }
     ]
   },
@@ -79,10 +67,6 @@
       {
         "name": "open-remote-windows-x64.zip",
         "sha256": "48b780a5b16b14678e7b1c1cb5a832147b59fcde72f65e89f3305d9b4d4a6f3a"
-      },
-      {
-        "name": "open-remote-android.apk",
-        "sha256": "27330dfffbeccaf32275e3d19ecc5ee41c669577a278c7ce930791987541a6c7"
       }
     ]
   },
@@ -96,10 +80,6 @@
       {
         "name": "open-remote-windows-x64.zip",
         "sha256": "9e768ced820e29d73674bbf3dd7b9351e09a96027881f29bd3ce1bcfa8a4b8de"
-      },
-      {
-        "name": "open-remote-android.apk",
-        "sha256": "5ad54813a7e151545049337891773866ffe2868c002ac6d31f30af9442c92dba"
       }
     ]
   },
@@ -113,10 +93,6 @@
       {
         "name": "open-remote-windows-x64.zip",
         "sha256": "8ee3130218d2ba2f71b40c45b896ee2c96f7a599fe84bca98a95002b78f37f83"
-      },
-      {
-        "name": "open-remote-android.apk",
-        "sha256": "d10dbc83c30f523e7f944125f19cd04fcbca7dab82d89976269d23bde18478a5"
       }
     ]
   }
