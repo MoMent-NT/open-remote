@@ -95,19 +95,9 @@ void installLanDialogs(AppState state) {
       conflictPromptScheduled = false;
       final context = rootNavigatorKey.currentContext;
       if (context == null || lan.conflictedPairs.isEmpty) return;
-      final s = S.of(context);
-      final names = lan.conflictedPairs.values.map((p) => p.name).join('\n');
       unawaited(showOUDialog<void>(
         context,
-        builder: (ctx) => ORDialog(
-          title: s.lanPairAgain,
-          width: 420,
-          closeTooltip: s.close,
-          actions: [
-            ORButton(label: s.ok, onPressed: () => Navigator.pop(ctx)),
-          ],
-          child: Text('${s.lanPairConflictSuspended}\n\n$names', style: ctx.or.text.body),
-        ),
+        builder: (_) => _PairConflictDialog(state: state),
       ));
     });
     WidgetsBinding.instance.scheduleFrame();
@@ -2040,4 +2030,206 @@ Widget? lanDeviceAction(
           : null,
     ),
   );
+}
+
+class _PairConflictDialog extends StatefulWidget {
+  const _PairConflictDialog({required this.state});
+  final AppState state;
+
+  @override
+  State<_PairConflictDialog> createState() => _PairConflictDialogState();
+}
+
+class _PairConflictDialogState extends State<_PairConflictDialog> {
+  final _deferred = <String>{};
+  final _failedPeers = <String, LanPeer>{};
+  String? _busyId;
+
+  LanDirectory get _lan => widget.state.lan;
+
+  Map<String, LanPeer> get _visiblePeers => {
+    for (final p in _lan.conflictedPairs.values)
+      if (!_deferred.contains(p.id)) p.id: p,
+    ..._failedPeers,
+  };
+
+  void _closeIfEmpty() {
+    if (mounted && _visiblePeers.isEmpty) {
+      Navigator.pop(context);
+    }
+  }
+
+  void _defer(String id) {
+    setState(() => _deferred.add(id));
+    _closeIfEmpty();
+  }
+
+  void _pairAgain(LanPeer peer) {
+    final s = S.of(context);
+    final nearby = _lan.seen[peer.id];
+    var started = false;
+    if (nearby != null && nearby.address != null) {
+      _lan.pair(nearby);
+      started = true;
+    } else if (peer.known.isNotEmpty) {
+      started = _lan.pairAgain(peer);
+    }
+    if (started) {
+      if (mounted) Navigator.pop(context);
+      return;
+    }
+    showOUToast(context, s.lanConflictPairNeedsCode(peer.name));
+  }
+
+  Future<void> _remove(LanPeer peer) async {
+    final s = S.of(context);
+    final isRetry = _failedPeers.containsKey(peer.id);
+    if (!isRetry) {
+      final confirmed = await _confirm(
+        context,
+        s.lanConflictRemoveTitle,
+        s.lanConflictRemoveConfirm(peer.name),
+        s.lanConflictRemove,
+        danger: true,
+      );
+      if (!confirmed || !mounted) return;
+    }
+    setState(() => _busyId = peer.id);
+    try {
+      var result = await widget.state.forgetLan(peer.id);
+      while (!result.localSaved) {
+        if (!mounted) return;
+        final retry = await _confirm(
+          context,
+          s.lanConflictRemoveTitle,
+          s.lanUnpairSaveFailed,
+          s.retry,
+          danger: true,
+        );
+        if (!mounted) return;
+        if (!retry) {
+          setState(() => _failedPeers[peer.id] = peer);
+          return;
+        }
+        result = await widget.state.forgetLan(peer.id);
+      }
+      if (!mounted) return;
+      setState(() => _failedPeers.remove(peer.id));
+      if (!result.revokeSaved) {
+        final retryNotify = await _confirm(
+          context,
+          s.lanConflictRemoveTitle,
+          s.lanUnpairNotifySaveFailed,
+          s.retry,
+        );
+        if (retryNotify) {
+          await _lan.retryRevokeSave(peer.id);
+        }
+      }
+    } finally {
+      if (mounted) setState(() => _busyId = null);
+    }
+    _closeIfEmpty();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = S.of(context);
+    final peers = _visiblePeers.values.toList();
+    return ORDialog(
+      title: s.lanPairAgain,
+      width: 460,
+      closeTooltip: s.close,
+      actions: [
+        ORButton(
+          label: s.lanConflictLater,
+          variant: ORButtonVariant.secondary,
+          onPressed: _busyId == null ? () => Navigator.pop(context) : null,
+        ),
+      ],
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(s.lanPairConflictSuspended, style: context.or.text.body),
+          const SizedBox(height: 12),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 340),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  for (final p in peers) ...[
+                    Container(
+                      key: ValueKey('conflict-peer-${p.id}'),
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: context.or.colors.surfaceRaised,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: context.or.colors.border),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            p.name,
+                            style: context.or.text.body.copyWith(
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          if (_failedPeers.containsKey(p.id)) ...[
+                            const SizedBox(height: 6),
+                            Text(
+                              s.lanUnpairSaveFailed,
+                              style: context.or.text.caption.copyWith(
+                                color: context.or.colors.danger,
+                              ),
+                            ),
+                          ],
+                          const SizedBox(height: 10),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            children: [
+                              ORButton(
+                                label: s.lanPairAgain,
+                                onPressed:
+                                    _busyId == null &&
+                                        !_failedPeers.containsKey(p.id)
+                                    ? () => _pairAgain(p)
+                                    : null,
+                              ),
+                              ORButton(
+                                label: _failedPeers.containsKey(p.id)
+                                    ? s.retry
+                                    : s.lanConflictRemove,
+                                variant: ORButtonVariant.secondary,
+                                onPressed: _busyId == null
+                                    ? () => unawaited(_remove(p))
+                                    : null,
+                              ),
+                              if (!_failedPeers.containsKey(p.id))
+                                ORButton(
+                                  label: s.lanConflictLater,
+                                  variant: ORButtonVariant.ghost,
+                                  onPressed: _busyId == null
+                                      ? () => _defer(p.id)
+                                      : null,
+                                ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }

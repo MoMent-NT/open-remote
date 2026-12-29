@@ -181,10 +181,153 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.textContaining('LegacyPC'), findsOneWidget);
     expect(find.textContaining('请重新配对'), findsOneWidget);
-    await tester.tap(find.text('好'));
+    await tester.tap(find.text('稍后处理').last);
     await tester.pumpAndSettle();
     expect(state.lan.conflictedPairs, contains(peer.id));
     expect(state.lan.paired, isEmpty);
+  });
+
+  testWidgets('#16 冲突弹窗支持两台设备分别取消、移除、稍后处理并保持重启一致', (tester) async {
+    final peerA = LanPeer('a' * 32, 'LegacyA', 'windows', '1' * 64);
+    final peerB = LanPeer('b' * 32, 'LegacyB', 'windows', '2' * 64);
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final (_, state, prefs) = await createState(tester, initialPrefs: {
+      'lan.pairs.v1': [jsonEncode(peerA.saved), jsonEncode(peerB.saved)],
+      'lan.revoked.v1': [
+        jsonEncode({...peerA.identity, 'at': now}),
+        jsonEncode({...peerB.identity, 'at': now}),
+      ],
+    });
+    installLanDialogs(state);
+    await tester.pumpWidget(wrap(state, const Locale('zh'), const SizedBox.shrink()));
+    await tester.pumpAndSettle();
+
+    final cardA = find.byKey(ValueKey('conflict-peer-${peerA.id}'));
+    final cardB = find.byKey(ValueKey('conflict-peer-${peerB.id}'));
+    expect(cardA, findsOneWidget);
+    expect(cardB, findsOneWidget);
+
+    // 1. Tap Remove for LegacyA, verify impact scope, then cancel -> both remain.
+    await tester.tap(find.descendant(of: cardA, matching: find.text('移除记录')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('LegacyA'), findsWidgets);
+    expect(find.textContaining('重启后不再提示该设备'), findsOneWidget);
+    expect(find.textContaining('其他设备和账号中的设备不受影响'), findsOneWidget);
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(state.lan.conflictedPairs.keys, containsAll([peerA.id, peerB.id]));
+    expect(cardA, findsOneWidget);
+    expect(cardB, findsOneWidget);
+
+    // 2. Tap Remove for LegacyA again and confirm -> LegacyA removed, LegacyB untouched.
+    await tester.tap(find.descendant(of: cardA, matching: find.text('移除记录')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(ORButton, '移除记录').last);
+    await tester.pumpAndSettle();
+    expect(state.lan.conflictedPairs.containsKey(peerA.id), isFalse);
+    expect(state.lan.conflictedPairs.containsKey(peerB.id), isTrue);
+    expect(cardA, findsNothing);
+    expect(cardB, findsOneWidget);
+
+    // 3. Defer LegacyB -> dialog closes, LegacyB stays conflicted in storage.
+    await tester.tap(find.descendant(of: cardB, matching: find.text('稍后处理')));
+    await tester.pumpAndSettle();
+    expect(find.text('检测到无法确认先后的旧配对与撤销记录，已暂停自动信任。如需继续使用请重新配对。'), findsNothing);
+    expect(state.lan.conflictedPairs.containsKey(peerB.id), isTrue);
+
+    // 4. Simulated restart with the persisted prefs -> LegacyA gone, LegacyB still prompts.
+    final savedPrefs = <String, Object>{
+      for (final k in prefs.getKeys()) k: prefs.get(k)!,
+    };
+    state.dispose();
+    final (_, restarted, _) = await createState(tester, initialPrefs: savedPrefs);
+    addTearDown(restarted.dispose);
+    installLanDialogs(restarted);
+    await tester.pumpWidget(
+      KeyedSubtree(
+        key: UniqueKey(),
+        child: wrap(restarted, const Locale('zh'), const SizedBox.shrink()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byKey(ValueKey('conflict-peer-${peerA.id}')), findsNothing);
+    expect(find.byKey(ValueKey('conflict-peer-${peerB.id}')), findsOneWidget);
+    expect(restarted.lan.conflictedPairs.containsKey(peerA.id), isFalse);
+    expect(restarted.lan.conflictedPairs.containsKey(peerB.id), isTrue);
+  });
+
+  testWidgets('#16 冲突移除保存失败支持重试，且可对另一台设备直接发起重新配对', (tester) async {
+    final peerA = LanPeer('e' * 32, 'LegacyA', 'windows', '3' * 64)
+      ..remember('192.168.1.50:12345');
+    final peerB = LanPeer('f' * 32, 'LegacyB', 'windows', '4' * 64);
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final store = _FlakyPrefs({
+      'lan.pairs.v1': [jsonEncode(peerA.saved), jsonEncode(peerB.saved)],
+      'lan.revoked.v1': [
+        jsonEncode({...peerA.identity, 'at': now}),
+        jsonEncode({...peerB.identity, 'at': now}),
+      ],
+    });
+    final bridge = _FakeBridge();
+    AppState.testLanBridge = (_, _) async => bridge;
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(nativeChannel, (_) async => 'TestPC');
+    messenger.setMockMethodCallHandler(vaultChannel, (call) async => switch (call.method) {
+      'unlockVaultRead' => 'f' * 64,
+      'unlockVaultWrite' => true,
+      _ => null,
+    });
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(nativeChannel, null);
+      messenger.setMockMethodCallHandler(vaultChannel, null);
+      AppState.testLanBridge = null;
+    });
+
+    final state = AppState(appearance: ORAppearance());
+    addTearDown(state.dispose);
+    await state.lan.start(
+      store,
+      LocalDevice(id: 'd' * 32, name: 'Me', platform: 'windows'),
+    );
+    state.lan.origin = 'http://127.0.0.1:4567';
+    state.lan.visible = true;
+    installLanDialogs(state);
+    await tester.pumpWidget(wrap(state, const Locale('zh'), const SizedBox.shrink()));
+    await tester.pumpAndSettle();
+
+    final cardA = find.byKey(ValueKey('conflict-peer-${peerA.id}'));
+    final cardB = find.byKey(ValueKey('conflict-peer-${peerB.id}'));
+
+    // Fail the next lan.pairs.v1 write once so save-failure retry flow triggers.
+    store.failNextPairsWrite = true;
+    await tester.tap(find.descendant(of: cardB, matching: find.text('移除记录')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(ORButton, '移除记录').last);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('本机配对记录保存失败'), findsOneWidget);
+
+    // Retry succeeds -> LegacyB removed, LegacyA still present.
+    await tester.tap(find.text('重试'));
+    await tester.pumpAndSettle();
+    expect(state.lan.conflictedPairs.containsKey(peerB.id), isFalse);
+    expect(state.lan.conflictedPairs.containsKey(peerA.id), isTrue);
+    expect(cardB, findsNothing);
+    expect(cardA, findsOneWidget);
+
+    // Tap Pair again on LegacyA -> sends probe/pair command and closes dialog.
+    await tester.tap(find.descendant(of: cardA, matching: find.text('重新配对')));
+    await tester.pumpAndSettle();
+    expect(cardA, findsNothing);
+    expect(
+      bridge.commands.any(
+        (c) =>
+            (c['kind'] == 'discover' ||
+                c['kind'] == 'probe' ||
+                c['kind'] == 'pair') &&
+            c.toString().contains('192.168.1.50:12345'),
+      ),
+      isTrue,
+    );
   });
 
   for (final locale in [const Locale('zh'), const Locale('en')]) {
@@ -320,4 +463,56 @@ void main() {
     expect(phoneViewer, isNot(contains('sharePermissions?.microphone == true')));
     expect(phoneViewer, isNot(contains('sharePermissions?.gamepad == true')));
   });
+}
+
+class _FlakyPrefs implements SharedPreferences {
+  _FlakyPrefs(Map<String, Object> initial) {
+    for (final entry in initial.entries) {
+      _data[entry.key] = entry.value is List<String>
+          ? List<String>.from(entry.value as List<String>)
+          : entry.value;
+    }
+  }
+
+  final _data = <String, Object>{};
+  bool failNextPairsWrite = false;
+
+  @override
+  Future<bool> setStringList(String key, List<String> value) async {
+    if (key == 'lan.pairs.v1' && failNextPairsWrite) {
+      failNextPairsWrite = false;
+      return false;
+    }
+    _data[key] = List<String>.from(value);
+    return true;
+  }
+
+  @override
+  List<String>? getStringList(String key) => _data[key] is List<String>
+      ? List<String>.from(_data[key] as List<String>)
+      : null;
+
+  @override
+  Object? get(String key) => _data[key];
+
+  @override
+  bool? getBool(String key) => _data[key] as bool?;
+
+  @override
+  String? getString(String key) => _data[key] as String?;
+
+  @override
+  Future<bool> setBool(String key, bool value) async {
+    _data[key] = value;
+    return true;
+  }
+
+  @override
+  Future<bool> setString(String key, String value) async {
+    _data[key] = value;
+    return true;
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

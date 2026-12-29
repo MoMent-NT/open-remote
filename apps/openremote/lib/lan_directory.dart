@@ -1375,7 +1375,28 @@ class LanDirectory with WidgetsBindingObserver {
       });
       _applyForgetMemory(id, remote: false);
     } else if (conflictedPairs.remove(id) != null) {
-      _revoked[id] = _revoked[id]!.copyWith(seq: ++_opSeq);
+      if (recent.any((r) => r.id == id)) {
+        recent.removeWhere((r) => r.id == id);
+        unawaited(_saveRecent());
+      }
+      final existingRevoked = _revoked[id];
+      if (existingRevoked != null) {
+        _revoked[id] = existingRevoked.copyWith(
+          seq: ++_opSeq,
+          localSaved: false,
+        );
+      } else if (p != null) {
+        _revoked[id] = _RevokedPeer(
+          id: p.id,
+          pin: p.pin,
+          platform: p.platform,
+          room: p._blindRoom ?? '',
+          at: DateTime.now(),
+          seq: ++_opSeq,
+          localSaved: false,
+          delivered: false,
+        );
+      }
     }
     return _persistUnpair(id, p);
   }
