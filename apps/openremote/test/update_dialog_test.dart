@@ -226,6 +226,9 @@ void main() {
       expect(find.byKey(const ValueKey('update-rocket')), findsOneWidget);
       expect(find.byType(SingleChildScrollView), findsOneWidget);
       expect(find.textContaining('Notes from the release'), findsOneWidget);
+      final preview = version == '0.1.1' ? findsOneWidget : findsNothing;
+      expect(find.text('Preview'), preview);
+      expect(find.textContaining('stay on your current stable version'), preview);
       expect(
         find.widgetWithText(
           ORButton,
@@ -368,6 +371,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(UpdatePage), findsOneWidget);
       expect(find.text('发现新版本 v0.2.0'), findsOneWidget);
+      expect(find.textContaining('预览版'), findsNothing);
       expect(find.text('更新内容'), findsOneWidget);
       expect(
         find.textContaining('iOS changelog entry', findRichText: true),
@@ -385,6 +389,36 @@ void main() {
       expect(updates.transfer, UpdateTransfer.idle);
     },
   );
+
+  testWidgets('#13 手机更新页标注 MF 预览版并说明可以保留稳定版', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 844);
+    addTearDown(tester.view.reset);
+    final updates = ReleaseUpdates(
+      platform: TargetPlatform.android,
+      includePreviews: true,
+      installedBuild: () async => PackageInfo(
+        appName: 'OpenRemote', packageName: 'org.openremote.app',
+        version: 'MF0.1.1-B', buildNumber: '1',
+      ),
+      client: UnsignedFeed(MockClient((_) async => http.Response(jsonEncode([
+        {'tag_name': 'MF0.1.1-B.preview.1', 'prerelease': true, 'external_only': true},
+      ]), 200))),
+    );
+    addTearDown(updates.dispose);
+    await tester.pumpWidget(MaterialApp(
+      locale: const Locale('zh'),
+      supportedLocales: const [Locale('zh'), Locale('en')],
+      localizationsDelegates: GlobalMaterialLocalizations.delegates,
+      theme: ORTheme.build(brightness: Brightness.light),
+      home: UpdatePage(updates: updates, prepareToQuit: () async {}),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.text('预览版 MF0.1.1-B.preview.1'), findsOneWidget);
+    expect(find.textContaining('跳过本次更新'), findsOneWidget);
+    expect(find.text('前往发布页'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets(
     'iOS UpdatePage shows up-to-date status when no newer release exists',

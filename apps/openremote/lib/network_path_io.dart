@@ -15,6 +15,10 @@ import 'package:flutter/services.dart';
 final _networkChanges = _watchNetworkPath();
 Stream<bool> watchNetworkPath() => _networkChanges;
 
+// DNS 补报只唤醒跨网连接，账号和局域网目录继续使用现有网络。
+final _dnsReady = StreamController<void>.broadcast();
+Stream<void> watchDnsReady() => _dnsReady.stream;
+
 Stream<bool> _watchNetworkPath() {
   final feed = StreamController<bool>.broadcast();
   StreamSubscription<dynamic>? native;
@@ -58,6 +62,7 @@ Stream<bool> _watchNetworkPath() {
           .listen(
             (event) {
               if (event is bool) feed.add(event);
+              if (event == 'dns-ready') _dnsReady.add(null);
             },
             onError: (Object _) => fallback(),
             cancelOnError: true,

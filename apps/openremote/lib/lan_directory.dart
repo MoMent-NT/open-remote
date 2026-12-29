@@ -200,10 +200,12 @@ class LanDirectory with WidgetsBindingObserver {
     this.changed, {
     this.startBridge = FilesProcess.start,
     this.networkPath = watchNetworkPath,
+    this.dnsReady = watchDnsReady,
   });
   final VoidCallback changed;
   final Future<FilesProcess> Function(String, String) startBridge;
   final Stream<bool> Function() networkPath;
+  final Stream<void> Function() dnsReady;
   static const _type = '_openremote._tcp';
   late final LanIdentity _identity;
   bool identityUnavailable = false;
@@ -362,6 +364,7 @@ class LanDirectory with WidgetsBindingObserver {
   static const _serviceRetrySeconds = [1, 2, 4, 8, 16, 30];
   int _serviceRetryIndex = 0;
   StreamSubscription<bool>? _path;
+  StreamSubscription<void>? _dns;
   late SharedPreferences _prefs;
   late LocalDevice _device;
   bool get ready => origin.isNotEmpty;
@@ -459,16 +462,16 @@ class LanDirectory with WidgetsBindingObserver {
       if (r.seq != null && (p._seq == null || r.seq! >= p._seq!)) {
         // 撤销操作晚于配对记录，禁止恢复旧配对；在 pairs 写入成功前保留墓碑。
         repairedPairs = true;
-        _revoked[id] = r;
+        pendingUnpairSave[id] = p;
+        _revoked[id] = r.copyWith(localSaved: false);
       } else if (p._seq != null && (r.seq == null || p._seq! > r.seq!)) {
         // 重新配对晚于旧撤销记录，保留新配对。
         paired[id] = p;
         prunedRevoked = true;
       } else {
         // 旧版双无序号冲突记录：暂停自动信任，交由用户重新确认。
-        repairedPairs = true;
         conflictedPairs[id] = p;
-        _revoked[id] = r;
+        _revoked[id] = r.copyWith(localSaved: false);
         if (p.desktop && p.known.isNotEmpty) {
           recent
             ..removeWhere((x) => x.id == id)
@@ -494,9 +497,11 @@ class LanDirectory with WidgetsBindingObserver {
     if (repairedPairs) {
       final savedPairs = await _save();
       if (savedPairs) {
+        pendingUnpairSave.clear();
         final toDrop = <String>[];
         final toUpgrade = <String, _RevokedPeer>{};
         for (final entry in _revoked.entries) {
+          if (conflictedPairs.containsKey(entry.key)) continue;
           final r = entry.value;
           if (r.delivered || r.at.isBefore(cutoff)) {
             toDrop.add(entry.key);
@@ -519,6 +524,11 @@ class LanDirectory with WidgetsBindingObserver {
       pairConflictsDetected?.call(conflictedPairs.values.toList());
     }
     WidgetsBinding.instance.addObserver(this);
+    _dns = dnsReady().listen((_) {
+      if (!_closed && ready && blindEnabled) {
+        _bridge?.send(const {'kind': 'blind-refresh'});
+      }
+    });
     _path = networkPath().listen((available) {
       for (final peer in paired.values) {
         peer.lastSeen = null;
@@ -605,7 +615,8 @@ class LanDirectory with WidgetsBindingObserver {
       );
       final pendingRemote = [
         for (final r in _revoked.values)
-          if (!r.delivered) r.toBridge(),
+          if (!r.delivered && !conflictedPairs.containsKey(r.id) &&
+              !paired.containsKey(r.id)) r.toBridge(),
       ];
       bridge.send({
         'kind': 'init',
@@ -1011,7 +1022,6 @@ class LanDirectory with WidgetsBindingObserver {
         conflictedPairs.remove(d.id);
         pendingUnpairSave.remove(d.id);
         pendingRevokeSave.remove(d.id);
-        if (_revoked.remove(d.id) != null) unawaited(_saveRevoked());
         removeRecent(d.id);
         unawaited(_profile(d));
         _endBlindPairing();
@@ -1031,18 +1041,22 @@ class LanDirectory with WidgetsBindingObserver {
         pendingUnpairSave.remove(id);
         pendingRevokeSave.remove(id);
         _applyForgetMemory(id, remote: true);
-        unawaited(_save());
+        _revoked[id] = _RevokedPeer(
+          id: peer.id, pin: peer.pin, platform: peer.platform, room: '',
+          at: DateTime.now(), seq: ++_opSeq, localSaved: false, delivered: true,
+        );
+        unawaited(_persistUnpair(id, peer));
         peerForgotten?.call(id);
       case 'revoked-done':
         if (id == null) return;
         final cur = _revoked[id];
-        if (cur == null || (e['pin'] != null && cur.pin != e['pin'])) return;
-        if (cur.localSaved && !pendingUnpairSave.containsKey(id)) {
-          _revoked.remove(id);
-          pendingRevokeSave.remove(id);
-        } else {
-          _revoked[id] = cur.copyWith(delivered: true);
+        if (cur == null ||
+            conflictedPairs.containsKey(id) ||
+            paired.containsKey(id) ||
+            (e['pin'] != null && cur.pin != e['pin'])) {
+          return;
         }
+        _revoked[id] = cur.copyWith(delivered: true);
         unawaited(_saveRevoked());
         return;
       case 'failed':
@@ -1330,7 +1344,7 @@ class LanDirectory with WidgetsBindingObserver {
   }
 
   Future<UnpairResult> forget(String id) async {
-    final p = paired[id] ?? pendingUnpairSave[id];
+    final p = paired[id] ?? pendingUnpairSave[id] ?? conflictedPairs[id];
     final hadActive = paired.containsKey(id);
     if (hadActive && p != null) {
       final addresses = {?p.address, ...p.known}.toList();
@@ -1361,52 +1375,33 @@ class LanDirectory with WidgetsBindingObserver {
       });
       _applyForgetMemory(id, remote: false);
     } else if (conflictedPairs.remove(id) != null) {
-      final localSaved = await _save();
-      final revokeSaved = await _saveRevoked();
-      changed();
-      return UnpairResult(localSaved: localSaved, revokeSaved: revokeSaved);
+      _revoked[id] = _revoked[id]!.copyWith(seq: ++_opSeq);
     }
+    return _persistUnpair(id, p);
+  }
+
+  Future<UnpairResult> _persistUnpair(String id, LanPeer? p) async {
+    final seq = _revoked[id]?.seq;
     final localSaved = await _save();
-    if (paired.containsKey(id)) {
+    if (paired.containsKey(id) || _revoked[id]?.seq != seq) {
       return UnpairResult(localSaved: localSaved, revokeSaved: true);
     }
-    if (!localSaved) {
-      if (p != null) pendingUnpairSave[id] = p;
-      final revokeSaved = await _saveRevoked();
-      if (!revokeSaved && _revoked[id] != null) {
-        pendingRevokeSave[id] = _revoked[id]!;
-      }
-      changed();
-      return UnpairResult(localSaved: false, revokeSaved: revokeSaved);
-    }
-    pendingUnpairSave.remove(id);
-    final cur = _revoked[id];
-    if (cur != null) {
-      if (cur.delivered) {
-        _revoked.remove(id);
-      } else if (!cur.localSaved) {
-        _revoked[id] = cur.copyWith(localSaved: true);
-      }
+    if (localSaved) {
+      pendingUnpairSave.remove(id);
+      final cur = _revoked[id];
+      if (cur != null) _revoked[id] = cur.copyWith(localSaved: true);
+    } else if (p != null) {
+      pendingUnpairSave[id] = p;
     }
     final revokeSaved = await _saveRevoked();
-    if (!revokeSaved && _revoked[id] != null) {
-      pendingRevokeSave[id] = _revoked[id]!;
-    } else {
-      pendingRevokeSave.remove(id);
-    }
-    changed();
-    return UnpairResult(localSaved: true, revokeSaved: revokeSaved);
+    if (!_closed) changed();
+    return UnpairResult(localSaved: localSaved, revokeSaved: revokeSaved);
   }
 
   Future<bool> retryRevokeSave(String id) async {
+    if (!pendingRevokeSave.containsKey(id)) return true;
     final saved = await _saveRevoked();
-    if (saved) {
-      pendingRevokeSave.remove(id);
-      if (_revoked.isEmpty || pendingRevokeSave.keys.every((k) => !_revoked.containsKey(k))) {
-        pendingRevokeSave.clear();
-      }
-      changed();
-    }
+    if (saved && !_closed) changed();
     return saved;
   }
 
@@ -1432,14 +1427,38 @@ class LanDirectory with WidgetsBindingObserver {
     }
   }
 
-  Future<bool> _saveRevoked() async {
-    try {
-      return await _prefs.setStringList(_revokedStore, [
-        for (final r in _revoked.values) jsonEncode(r.toJson()),
-      ]);
-    } catch (_) {
-      return false;
+  // 每个列表按操作顺序写入，配对与撤销可独立保存。
+  final _writes = <String, Future<bool>>{};
+  Future<bool> _writeList(String key, List<String> records) {
+    final previous = _writes[key];
+    Future<bool> write() async {
+      if (previous != null) await previous;
+      try {
+        return await _prefs.setStringList(key, records);
+      } catch (_) {
+        return false;
+      }
     }
+    return _writes[key] = write();
+  }
+
+  Future<bool> _saveRevoked() async {
+    final snapshot = Map.of(_revoked);
+    // 删除也需等写入成功，失败时保留已送达状态供重试。
+    final saved = await _writeList(_revokedStore, [
+      for (final r in snapshot.values)
+        if (!r.localSaved || !r.delivered) jsonEncode(r.toJson()),
+    ]);
+    for (final r in snapshot.values) {
+      if (_revoked[r.id] != r) continue;
+      if (saved) {
+        if (r.localSaved && r.delivered) _revoked.remove(r.id);
+        pendingRevokeSave.remove(r.id);
+      } else {
+        pendingRevokeSave[r.id] = r;
+      }
+    }
+    return saved;
   }
 
   Future<bool> _saveRecent() async {
@@ -1497,10 +1516,23 @@ class LanDirectory with WidgetsBindingObserver {
   }
 
   Future<bool> _save() async {
+    final snapshot = Map.of(paired);
     try {
-      final ok = await _prefs.setStringList(_store, [
-        for (final p in paired.values) jsonEncode(p.saved),
+      final ok = await _writeList(_store, [
+        for (final p in snapshot.values) jsonEncode(p.saved),
+        // 保留旧版冲突的两份记录，等待用户明确选择。
+        for (final p in conflictedPairs.values) jsonEncode(p.saved),
       ]);
+      if (ok) {
+        var pruned = false;
+        for (final p in snapshot.values) {
+          if (paired[p.id] == p && _revoked.remove(p.id) != null) {
+            pendingRevokeSave.remove(p.id);
+            pruned = true;
+          }
+        }
+        if (pruned) await _saveRevoked();
+      }
       if (!ok && !_closed) {
         failed = true;
         changed();
@@ -1808,6 +1840,7 @@ class LanDirectory with WidgetsBindingObserver {
     _poll?.cancel();
     _retry?.cancel();
     _path?.cancel().ignore();
+    _dns?.cancel().ignore();
     WidgetsBinding.instance.removeObserver(this);
     unawaited(_stopDiscovery());
     _bridge?.stop();
@@ -1840,13 +1873,13 @@ class _RevokedPeer {
   final bool localSaved;
   final bool delivered;
 
-  _RevokedPeer copyWith({bool? localSaved, bool? delivered}) => _RevokedPeer(
+  _RevokedPeer copyWith({int? seq, bool? localSaved, bool? delivered}) => _RevokedPeer(
     id: id,
     pin: pin,
     platform: platform,
     room: room,
     at: at,
-    seq: seq,
+    seq: seq ?? this.seq,
     localSaved: localSaved ?? this.localSaved,
     delivered: delivered ?? this.delivered,
   );

@@ -171,7 +171,11 @@ void showAppMenu(BuildContext anchor) {
           ORMenuItem(
             label: s.checkUpdate,
             icon: AppIcons.systemUpdate,
-            badge: g.updateAvailable ? s.newBadge : null,
+            badge: !g.updateAvailable
+                ? null
+                : g.updates.release?.isPreview == true
+                ? s.updatePreview
+                : s.newBadge,
             onTap: () => after(() => showUpdateDialog(anchor)),
           ),
         ],

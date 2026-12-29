@@ -87,12 +87,33 @@ void installLanDialogs(AppState state) {
       );
     }
   };
-  lan.pairConflictsDetected = (_) {
-    final context = rootNavigatorKey.currentState?.overlay?.context;
-    if (context != null) {
-      showOUToast(context, S.of(context).lanPairConflictSuspended);
-    }
-  };
+  var conflictPromptScheduled = false;
+  void showConflicts() {
+    if (conflictPromptScheduled) return;
+    conflictPromptScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      conflictPromptScheduled = false;
+      final context = rootNavigatorKey.currentContext;
+      if (context == null || lan.conflictedPairs.isEmpty) return;
+      final s = S.of(context);
+      final names = lan.conflictedPairs.values.map((p) => p.name).join('\n');
+      unawaited(showOUDialog<void>(
+        context,
+        builder: (ctx) => ORDialog(
+          title: s.lanPairAgain,
+          width: 420,
+          closeTooltip: s.close,
+          actions: [
+            ORButton(label: s.ok, onPressed: () => Navigator.pop(ctx)),
+          ],
+          child: Text('${s.lanPairConflictSuspended}\n\n$names', style: ctx.or.text.body),
+        ),
+      ));
+    });
+    WidgetsBinding.instance.scheduleFrame();
+  }
+  lan.pairConflictsDetected = (_) => showConflicts();
+  if (lan.conflictedPairs.isNotEmpty) showConflicts();
   lan.shared = (peer, token) {
     final context = rootNavigatorKey.currentState?.overlay?.context;
     if (context != null) unawaited(openSharedSession(context, peer, token));

@@ -1004,6 +1004,11 @@ class S {
   );
   String get platformUpdate => _t('此平台由原安装渠道提供更新。', 'Updates come from your installation source.');
   String get newBadge => 'NEW';
+  String get updatePreview => _t('预览版', 'Preview');
+  String get updatePreviewNotice => _t(
+    '预览版可能不稳定。想继续使用当前稳定版，请关闭此提示，跳过本次更新。',
+    'Preview builds may be unstable. To stay on your current stable version, dismiss this update.',
+  );
   String get updateTitle => _t('有新版本发布！', 'A new version is available');
   String updateVersion(String v) => _t('建议更新到新版本 $v', 'Update to $v');
   String updateAvailableVersion(String v) =>

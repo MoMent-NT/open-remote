@@ -51,6 +51,7 @@ class AppRelease {
     this.sources = const [],
     this.page,
     this.externalOnly = false,
+    this.prerelease = false,
   });
 
   final Version version;
@@ -63,6 +64,12 @@ class AppRelease {
   final List<Uri> sources;
   final Uri? page;
   final bool externalOnly;
+  final bool prerelease;
+
+  // MF 的 B 标识也用于稳定版。
+  bool get isPreview => prerelease || version.preRelease.any(
+    (part) => part.toString().toLowerCase() == 'preview',
+  );
 }
 
 class _DownloadMetadata {
@@ -302,6 +309,30 @@ class ReleaseUpdates extends ChangeNotifier {
 
   static Version _parseVersion(String raw) =>
       Version.parse(_stripTagPrefix(raw.trim()));
+
+  static bool _isPreviewVersion(Version version) => version.preRelease.any(
+    (part) => part.toString().toLowerCase() == 'preview',
+  );
+
+  static bool _isPreviewTag(String tag) {
+    if (!_tagPattern.hasMatch(tag)) return false;
+    final version = _parseVersion(tag);
+    return tag.startsWith('MF')
+        ? _isPreviewVersion(version)
+        : version.isPreRelease;
+  }
+
+  bool _eligibleRelease(
+    Map<String, dynamic> entry,
+    String tag,
+    String installed,
+  ) {
+    final isPreview = entry['prerelease'] == true || _isPreviewTag(tag);
+    return _tagPattern.hasMatch(tag) &&
+        _matchesTagChannel(tag, installed) &&
+        entry['draft'] != true &&
+        (includePreviews || !isPreview);
+  }
 
   static bool _matchesTagChannel(String tag, String installedRaw) {
     final mf = installedRaw.trim().toUpperCase().startsWith('MF');
@@ -550,11 +581,7 @@ class ReleaseUpdates extends ChangeNotifier {
       AppRelease? current;
       for (final entry in entries) {
         final tag = entry['tag_name'];
-        if (tag is! String ||
-            !_tagPattern.hasMatch(tag) ||
-            !_matchesTagChannel(tag, build.version) ||
-            entry['draft'] == true ||
-            (!includePreviews && entry['prerelease'] == true)) {
+        if (tag is! String || !_eligibleRelease(entry, tag, build.version)) {
           continue;
         }
         final externalOnly = entry['external_only'] == true;
@@ -595,6 +622,7 @@ class ReleaseUpdates extends ChangeNotifier {
               ? null
               : Uri.parse(signed.pages.first.replaceAll('{tag}', tag)),
           externalOnly: externalOnly,
+          prerelease: entry['prerelease'] == true || _isPreviewTag(tag),
         );
         if (candidate == version) current = entryRelease;
         if (candidate > version &&
@@ -674,11 +702,7 @@ class ReleaseUpdates extends ChangeNotifier {
     Version? best;
     for (final entry in updates.whereType<Map<String, dynamic>>()) {
       final tag = entry['tag_name'];
-      if (tag is! String ||
-          !_tagPattern.hasMatch(tag) ||
-          !_matchesTagChannel(tag, installedRaw) ||
-          entry['draft'] == true ||
-          (!includePreviews && entry['prerelease'] == true)) {
+      if (tag is! String || !_eligibleRelease(entry, tag, installedRaw)) {
         continue;
       }
       final v = _parseVersion(tag);
@@ -847,7 +871,7 @@ class ReleaseUpdates extends ChangeNotifier {
       }
       entries.add({
         'tag_name': tag,
-        'prerelease': false,
+        'prerelease': _isPreviewTag(tag),
         'draft': false,
         'body': notes,
         'external_only': true,
