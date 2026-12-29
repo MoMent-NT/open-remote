@@ -14,6 +14,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/pepedd864/open-remote/internal/appupdate"
 )
 
 func signTestFeed(t *testing.T, private ed25519.PrivateKey, payload map[string]any) []byte {
@@ -219,5 +221,125 @@ func TestAdminServerUpdateCurrentUnknownUnavailableAndDisabled(t *testing.T) {
 	unavailable := runCase("0.4.0", true, "/fail")
 	if unavailable.Status != "unavailable" || unavailable.UpdateAvailable {
 		t.Fatalf("unexpected unavailable status: %+v", unavailable)
+	}
+}
+
+func TestEvaluateServerFeedChannelIsolation(t *testing.T) {
+	now := time.Now()
+	plainFeed := `[
+		{"tag_name":"v0.0.1","prerelease":false,"draft":false,"assets":[{"name":"open-remote-server-linux-amd64.tar.gz"}]}
+	]`
+	parsed, err := appupdate.ParsePlainFeed([]byte(plainFeed))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mfStatus := evaluateServerFeed(parsed, "MF0.1.3-B", now)
+	if mfStatus.UpdateAvailable || mfStatus.Status != "current" || mfStatus.LatestTag != "" {
+		t.Fatalf("MF build must ignore v-channel release, got %+v", mfStatus)
+	}
+
+	mixedFeed, err := appupdate.ParsePlainFeed([]byte(`{
+		"yanked": ["v0.1.3-B", "v0.1.4-B"],
+		"releases": [
+			{"tag_name":"v9.9.9","prerelease":false,"draft":false,"assets":[{"name":"open-remote-server-linux-amd64.tar.gz"}]},
+			{"tag_name":"MF0.1.5-B.preview.1","prerelease":false,"draft":false,"assets":[{"name":"open-remote-server-linux-amd64.tar.gz"}]},
+			{"tag_name":"MF0.1.4-B","prerelease":false,"draft":false,"assets":[{"name":"open-remote-server-linux-amd64.tar.gz"}]}
+		]
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mfUp := evaluateServerFeed(mixedFeed, "MF0.1.3-B", now)
+	if !mfUp.UpdateAvailable || mfUp.Status != "available" || mfUp.LatestTag != "MF0.1.4-B" || mfUp.LatestVersion != "MF0.1.4-B" {
+		t.Fatalf("expected MF0.1.4-B update ignoring v9.9.9/preview/v-yanked, got %+v", mfUp)
+	}
+	vUp := evaluateServerFeed(mixedFeed, "0.4.0", now)
+	if !vUp.UpdateAvailable || vUp.LatestTag != "v9.9.9" || vUp.LatestVersion != "9.9.9" {
+		t.Fatalf("expected v9.9.9 update for upstream build, got %+v", vUp)
+	}
+}
+
+func TestAdminServerUpdatePlainFeedFallbackAndNoDowngrade(t *testing.T) {
+	public, private, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := base64.StdEncoding.EncodeToString(public)
+
+	var serveSigned atomic.Bool
+	signedServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !serveSigned.Load() {
+			http.Error(w, "missing", http.StatusNotFound)
+			return
+		}
+		w.Write(signTestFeed(t, private, map[string]any{
+			"serial": 10,
+			"releases": []map[string]any{
+				{
+					"tag_name": "MF0.1.4-B",
+					"body":     "Signed release",
+					"assets":   []map[string]string{{"name": "open-remote-server-linux-amd64.tar.gz"}},
+				},
+			},
+		}))
+	}))
+	defer signedServer.Close()
+
+	var plainHits atomic.Int32
+	plainServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		plainHits.Add(1)
+		w.Write([]byte(`[
+			{"tag_name":"MF0.1.4-B","prerelease":false,"draft":false,"body":"Plain array","assets":[{"name":"open-remote-server-linux-amd64.tar.gz"}]},
+			{"tag_name":"MF0.1.5-B","prerelease":false,"draft":false,"body":"Should not downgrade","assets":[{"name":"open-remote-server-linux-amd64.tar.gz"}]}
+		]`))
+	}))
+	defer plainServer.Close()
+
+	store := accountsForTest(t)
+	handler := NewServer(ServerConfig{
+		Accounts:    store,
+		AdminEmails: []string{"admin@example.com"},
+		Compatibility: Compatibility{
+			ServerVersion: "MF0.1.3-B",
+		},
+		ServerUpdate: ServerUpdateConfig{
+			Enabled:       true,
+			FeedURLs:      []string{signedServer.URL},
+			PlainFeedURLs: []string{plainServer.URL},
+			FeedKey:       key,
+			HTTPClient:    signedServer.Client(),
+			Grace:         50 * time.Millisecond,
+		},
+	})
+	server := httptest.NewServer(handler)
+	defer server.Close()
+	admin := seedAccountSession(t, store, server.URL, Credentials{User: "admin@example.com", Password: "admin pass 1"})
+	_, _, admin = enableTwoFactorForTest(t, server.URL, admin.Token)
+
+	// Falls back to plain feed before any signed feed is seen.
+	var first ServerUpdateStatus
+	adminRequest(t, server.URL, "POST", "/admin/api/update-check", admin.Token, 200, &first)
+	if !first.UpdateAvailable || first.LatestTag != "MF0.1.5-B" {
+		t.Fatalf("expected plain fallback to find MF0.1.5-B, got %+v", first)
+	}
+
+	// Once signed feed succeeds, it takes over.
+	serveSigned.Store(true)
+	var second ServerUpdateStatus
+	adminRequest(t, server.URL, "POST", "/admin/api/update-check", admin.Token, 200, &second)
+	if !second.UpdateAvailable || second.LatestTag != "MF0.1.4-B" || second.Notes != "Signed release" {
+		t.Fatalf("expected signed feed MF0.1.4-B, got %+v", second)
+	}
+
+	// Subsequent signed outage must NOT downgrade to unsigned plain feed.
+	before := plainHits.Load()
+	serveSigned.Store(false)
+	var third ServerUpdateStatus
+	adminRequest(t, server.URL, "POST", "/admin/api/update-check", admin.Token, 200, &third)
+	if plainHits.Load() != before {
+		t.Fatal("must not fall back to unsigned plain feed after seeing signed feed")
+	}
+	if third.LatestTag != "MF0.1.4-B" {
+		t.Fatalf("expected prior signed status retained, got %+v", third)
 	}
 }

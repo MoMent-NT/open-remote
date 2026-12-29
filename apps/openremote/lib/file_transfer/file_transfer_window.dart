@@ -44,15 +44,17 @@ String? filesWindowId(String arguments) {
 }
 
 class _FileTab {
-  _FileTab(RemoteTarget target, {required bool relayOnly})
-    : service = FileTransferService(
-        target,
-        relayOnly: relayOnly,
-        localStart: FilesProcess.mobile
-            ? null
-            : TransferLocations.ensureReceiveFolder,
-      ) {
-    unawaited(service.connect());
+  _FileTab(RemoteTarget target, {required bool relayOnly, FileTransferService? service})
+    : service =
+          service ??
+          FileTransferService(
+            target,
+            relayOnly: relayOnly,
+            localStart: FilesProcess.mobile
+                ? null
+                : TransferLocations.ensureReceiveFolder,
+          ) {
+    if (service == null) unawaited(this.service.connect());
   }
   final FileTransferService service;
   Route<void>? route;
@@ -61,8 +63,76 @@ class _FileTab {
 final _fileTabs = <String, _FileTab>{};
 final _openingWindows = <String>{};
 
-String _targetKey(RemoteTarget target) =>
-    '${target.server}/${target.temporary ? 'share:${target.target}:${target.token}' : target.isAssist ? 'assist:${target.assistTarget}' : target.target}';
+bool _sameCredentials(RemoteTarget a, RemoteTarget b) =>
+    a.token == b.token &&
+    a.currentServer == b.currentServer &&
+    a.source == b.source &&
+    a.target == b.target &&
+    a.assistTarget == b.assistTarget &&
+    a.temporary == b.temporary &&
+    a.allowFiles == b.allowFiles;
+
+String _targetKey(RemoteTarget target) => target.isLan
+    ? 'lan/${target.temporary ? 'share:${target.target}:${target.token}' : target.target}'
+    : '${target.currentServer}/${target.isAssist ? 'assist:${target.assistTarget}' : target.target}';
+
+_FileTab _obtainTab(
+  String key,
+  RemoteTarget target, {
+  required bool relayOnly,
+  FileTransferService Function()? createService,
+}) {
+  final existing = _fileTabs[key];
+  if (existing != null) {
+    if (_sameCredentials(existing.service.target, target) &&
+        existing.service.relayOnly == relayOnly) {
+      return existing;
+    }
+    _fileTabs.remove(key);
+    final route = existing.route;
+    if (route?.isActive == true) route?.navigator?.removeRoute(route);
+    existing.service.dispose();
+  }
+  final fresh = _FileTab(
+    target,
+    relayOnly: relayOnly,
+    service: createService?.call(),
+  );
+  _fileTabs[key] = fresh;
+  return fresh;
+}
+
+@visibleForTesting
+bool filesWindowMatchesTarget(
+  String arguments,
+  String key,
+  RemoteTarget target, {
+  bool relayOnly = false,
+}) {
+  if (filesWindowId(arguments) != key) return false;
+  try {
+    final decoded = jsonDecode(arguments);
+    if (decoded is! Map) return false;
+    return decoded['token'] == target.token &&
+        decoded['server'] == target.currentServer &&
+        decoded['source'] == target.source &&
+        (decoded['relayOnly'] == true) == relayOnly;
+  } on FormatException {
+    return false;
+  }
+}
+
+@visibleForTesting
+FileTransferService obtainFileTransferTabForTest(
+  RemoteTarget target, {
+  bool relayOnly = false,
+  required FileTransferService Function() createService,
+}) => _obtainTab(
+  _targetKey(target),
+  target,
+  relayOnly: relayOnly,
+  createService: createService,
+).service;
 
 @visibleForTesting
 String fileTransferTargetKey(RemoteTarget target) => _targetKey(target);
@@ -78,10 +148,7 @@ Future<void> openFileTransfer(
   final key = _targetKey(target);
   if (FilesProcess.mobile) {
     final navigator = Navigator.of(context);
-    final tab = _fileTabs.putIfAbsent(
-      key,
-      () => _FileTab(target, relayOnly: relayOnly),
-    );
+    final tab = _obtainTab(key, target, relayOnly: relayOnly);
     if (tab.route?.isActive == true) return;
     final route = MaterialPageRoute<void>(
       builder: (_) =>
@@ -103,8 +170,19 @@ Future<void> openFileTransfer(
     try {
       for (final window in await WindowController.getAll()) {
         if (filesWindowId(window.arguments) == key) {
-          await window.show();
-          return;
+          if (filesWindowMatchesTarget(
+            window.arguments,
+            key,
+            target,
+            relayOnly: relayOnly,
+          )) {
+            await window.show();
+            return;
+          }
+          window
+              .invokeMethod<void>('close')
+              .timeout(const Duration(seconds: 1))
+              .ignore();
         }
       }
       await WindowController.create(
@@ -131,10 +209,7 @@ Future<void> openFileTransfer(
   }
   if (!context.mounted) return;
   final navigator = Navigator.of(context, rootNavigator: true);
-  final tab = _fileTabs.putIfAbsent(
-    key,
-    () => _FileTab(target, relayOnly: relayOnly),
-  );
+  final tab = _obtainTab(key, target, relayOnly: relayOnly);
   if (tab.route?.isActive == true) return;
   late final MaterialPageRoute<void> route;
   route = MaterialPageRoute<void>(

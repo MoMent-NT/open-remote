@@ -250,19 +250,32 @@ func (e *PeerEngine) sendCtrl(msg CtrlMessage) error {
 }
 
 func (e *PeerEngine) sendCtrlBatched(msgs []CtrlMessage) error {
+	frames := make([][]byte, 0, len(msgs))
+	for _, msg := range msgs {
+		body, err := json.Marshal(msg)
+		if err != nil {
+			return err
+		}
+		frames = append(frames, body)
+	}
+	return e.sendCtrlRawBatched(frames)
+}
+
+func (e *PeerEngine) sendCtrlRawBatched(frames [][]byte) error {
 	e.mu.Lock()
 	dc := e.ctrl
 	e.mu.Unlock()
 	if dc == nil || dc.ReadyState() != webrtc.DataChannelStateOpen {
 		return fmt.Errorf("文件控制通道未连接")
 	}
+	for _, body := range frames {
+		if len(body) > MaxCtrlMessageSize {
+			return fmt.Errorf("控制消息超过大小限制")
+		}
+	}
 	e.ctrlWrite.Lock()
 	defer e.ctrlWrite.Unlock()
-	for _, msg := range msgs {
-		body, err := json.Marshal(msg)
-		if err != nil {
-			return err
-		}
+	for _, body := range frames {
 		if err := dc.SendText(string(body)); err != nil {
 			return err
 		}

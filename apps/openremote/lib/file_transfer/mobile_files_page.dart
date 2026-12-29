@@ -301,15 +301,29 @@ class _MobileFilesPageState extends State<MobileFilesPage>
   Future<void> _delete(List<FileEntry> entries) async {
     final s = S.of(context);
     final parent = _pane.path;
-    if (!await confirmDelete(context, s.fileDeleteWarning(entries.length, true))) return;
+    final confirmed = await confirmDelete(context, s.fileDeleteWarning(entries.length, true));
+    if (!mounted || !confirmed) return;
     try {
-      await _service.request('remote_delete', {
+      final response = await _service.request('remote_delete', {
         'paths': entries.map((entry) => entry.path).toList(),
       });
+      if (!mounted) return;
       _exitSelection();
-      if (mounted && _pane.path == parent) _browse(parent);
+      if (_pane.path == parent) {
+        unawaited(_service.browse(_pane, parent, mobile: true));
+      }
+      final failed = response['failed'] as Map?;
+      if (failed != null && failed.isNotEmpty) {
+        _report(
+          FileOperationFailure(
+            failed.entries
+                .map((failure) => '${failure.key}\n${failure.value}')
+                .join('\n'),
+          ),
+        );
+      }
     } catch (error) {
-      _report(error);
+      if (mounted) _report(error);
     }
   }
 

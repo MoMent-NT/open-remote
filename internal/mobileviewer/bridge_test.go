@@ -8,9 +8,12 @@ package mobileviewer
 import (
 	"bytes"
 	"io"
+	"net"
+	"slices"
 	"testing"
 
 	"github.com/pepedd864/open-remote/internal/hostio"
+	"github.com/pepedd864/open-remote/internal/viewer"
 )
 
 func TestFrameWriterReassemblesChunkedFrames(t *testing.T) {
@@ -106,5 +109,40 @@ func TestParseMobileCodecSpec(t *testing.T) {
 	}
 	if len(soft) != 2 || soft[0] != "h265" || soft[1] != "h264" {
 		t.Fatalf("soft = %v", soft)
+	}
+}
+
+func TestStartDoesNotMutateGlobalSoftwareCodecs(t *testing.T) {
+	prev := viewer.SoftwareCodecs
+	sentinel := []string{"sentinel-codec"}
+	viewer.SoftwareCodecs = slices.Clone(sentinel)
+	t.Cleanup(func() { viewer.SoftwareCodecs = prev })
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	origin := "http://" + ln.Addr().String()
+	_ = ln.Close()
+
+	done1 := make(chan struct{})
+	s1 := Start(origin, "h265,h264;soft=h265", func(kind byte, _ []byte) {
+		if kind == KindEnded {
+			close(done1)
+		}
+	})
+	done2 := make(chan struct{})
+	s2 := Start(origin, "av1,h264;soft=av1", func(kind byte, _ []byte) {
+		if kind == KindEnded {
+			close(done2)
+		}
+	})
+	s1.Stop()
+	s2.Stop()
+	<-done1
+	<-done2
+
+	if !slices.Equal(viewer.SoftwareCodecs, sentinel) {
+		t.Fatalf("global viewer.SoftwareCodecs mutated: got %v, want %v", viewer.SoftwareCodecs, sentinel)
 	}
 }

@@ -6,8 +6,8 @@
 import 'package:package_info_plus/package_info_plus.dart';
 
 // `-B` denotes a Beta release on the regular `MF` channel (not a `.preview.` build).
-const appVersion = 'MF0.1.3-B';
-const appBuildNumber = '131';
+const appVersion = 'MF0.1.4-B';
+const appBuildNumber = '132';
 
 /// Verbatim marker embedded in `data/app.so` so the Windows in-app updater can
 /// verify the exact `MF*` bundle version even when reusing a prebuilt runner.

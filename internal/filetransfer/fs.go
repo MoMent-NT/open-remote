@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/pepedd864/open-remote/internal/hostinfo"
 )
@@ -667,7 +668,7 @@ func CommitPartFile(partPath, metaPath, targetDir, baseName string, modTime int6
 }
 
 func safeEntryName(name string, allowDotfiles bool) bool {
-	if len(name) == 0 || len(name) > 255 || name == "." || name == ".." {
+	if len(name) == 0 || utf8.RuneCountInString(name) > 255 || name == "." || name == ".." {
 		return false
 	}
 	if isHiddenTempFile(name) {

@@ -629,6 +629,7 @@ class LanDirectory with WidgetsBindingObserver {
         'host': ORRemote.supported,
         'visible': visible,
         'public': allowPublic,
+        'ackUnpair': true,
         'blindOrigin': blindOrigin,
         'sharePermissions': _sharePermissions.toJson(),
         'blindRooms': {
@@ -778,8 +779,16 @@ class LanDirectory with WidgetsBindingObserver {
     if (p == null || items.length > maxQuickLaunchApps) {
       throw const ORClientFailure(ORClientFailure.invalidRequest);
     }
-    p.apps = List.unmodifiable(items);
-    await _save();
+    final previous = p.apps;
+    final next = List<QuickLaunchApp>.unmodifiable(items);
+    p.apps = next;
+    final saved = await _save();
+    if (!saved) {
+      if (identical(p.apps, next)) {
+        p.apps = previous;
+      }
+      throw const ORClientFailure('save_failed');
+    }
     return QuickLaunchList('', p.apps);
   }
 
@@ -1033,8 +1042,18 @@ class LanDirectory with WidgetsBindingObserver {
         _probe();
       case 'unpaired':
         if (id == null) return;
+        final ref = e['ref'] as String?;
         final peer = paired[id];
-        if (peer == null || (e['token'] != null && e['token'] != peer.token)) {
+        if (peer == null) {
+          if (ref != null) {
+            _bridge?.send({'kind': 'reply', 'ref': ref, 'data': true});
+          }
+          return;
+        }
+        if (e['token'] != null && e['token'] != peer.token) {
+          if (ref != null) {
+            _bridge?.send({'kind': 'reply', 'ref': ref, 'data': false});
+          }
           return;
         }
         conflictedPairs.remove(id);
@@ -1045,7 +1064,7 @@ class LanDirectory with WidgetsBindingObserver {
           id: peer.id, pin: peer.pin, platform: peer.platform, room: '',
           at: DateTime.now(), seq: ++_opSeq, localSaved: false, delivered: true,
         );
-        unawaited(_persistUnpair(id, peer));
+        unawaited(_finishRemoteUnpair(id, peer, ref));
         peerForgotten?.call(id);
       case 'revoked-done':
         if (id == null) return;
@@ -1512,6 +1531,17 @@ class LanDirectory with WidgetsBindingObserver {
       }
     }
     return _persistUnpair(id, p, conflictOnly: conflictOnly);
+  }
+
+  Future<void> _finishRemoteUnpair(
+    String id,
+    LanPeer peer,
+    String? ref,
+  ) async {
+    final result = await _persistUnpair(id, peer);
+    if (ref != null && !_closed) {
+      _bridge?.send({'kind': 'reply', 'ref': ref, 'data': result.localSaved});
+    }
   }
 
   Future<UnpairResult> _persistUnpair(

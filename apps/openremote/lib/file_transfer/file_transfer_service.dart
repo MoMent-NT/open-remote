@@ -69,10 +69,18 @@ class FilePaneState {
 }
 
 class FileTransferService extends ChangeNotifier {
-  FileTransferService(this.target, {this.localStart, this.relayOnly = false});
+  FileTransferService(
+    this.target, {
+    this.localStart,
+    this.relayOnly = false,
+    this.startProcess,
+  });
 
   final RemoteTarget target;
   final bool relayOnly;
+  @visibleForTesting
+  final Future<FilesProcess> Function(String command, String server)?
+  startProcess;
 
   /// Resolves the folder the local pane opens in (the receive folder on
   /// desktop); null falls back to the helper's default.
@@ -116,7 +124,8 @@ class FileTransferService extends ChangeNotifier {
     if (_process == null) {
       _starting = true;
       try {
-        final process = await FilesProcess.start('files-client', target.server);
+        final starter = startProcess ?? FilesProcess.start;
+        final process = await starter('files-client', target.currentServer);
         if (_disposed) {
           process.stop();
           return;

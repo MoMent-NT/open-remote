@@ -452,3 +452,36 @@ func TestStreamPingLiveAndClosed(t *testing.T) {
 		t.Fatalf("ping closed stream: want net.ErrClosed, got %v", err)
 	}
 }
+
+func TestStreamReadRespondsToUpdatedDeadline(t *testing.T) {
+	_, server := newRelay(t)
+	a, b := joinPair(t, t.Context(), server, Room("deadline", "a", "b"))
+	defer a.Close()
+	defer b.Close()
+
+	result := make(chan error, 1)
+	go func() {
+		_, err := a.Read(make([]byte, 1))
+		result <- err
+	}()
+	time.Sleep(40 * time.Millisecond)
+	_ = a.SetReadDeadline(time.Now().Add(20 * time.Millisecond))
+
+	select {
+	case err := <-result:
+		var ne net.Error
+		if !errors.As(err, &ne) || !ne.Timeout() {
+			t.Fatalf("expected timeout error, got %v", err)
+		}
+	case <-time.After(200 * time.Millisecond):
+		t.Fatal("blocked Read did not wake on updated read deadline")
+	}
+
+	// Past deadline via SetDeadline returns immediately.
+	_ = a.SetDeadline(time.Now().Add(-time.Millisecond))
+	if _, err := a.Read(make([]byte, 1)); err == nil {
+		t.Fatal("expected immediate timeout error for past deadline")
+	} else if ne, ok := err.(net.Error); !ok || !ne.Timeout() {
+		t.Fatalf("expected timeout error, got %v", err)
+	}
+}

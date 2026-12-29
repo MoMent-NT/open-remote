@@ -188,6 +188,7 @@ type TransferResult struct {
 	SavedPath string
 	FinalName string
 	Skipped   bool
+	Size      int64
 }
 
 // UploadFile streams a single local file to remote destDir/relPath.
@@ -295,6 +296,7 @@ func (e *PeerEngine) UploadFile(
 		SavedPath: doneMsg.SavedPath,
 		FinalName: doneMsg.FinalName,
 		Skipped:   doneMsg.Skipped,
+		Size:      size,
 	}, nil
 }
 
@@ -328,7 +330,7 @@ func (e *PeerEngine) DownloadFile(
 			onOffset(offset)
 		}
 
-		_, err = e.request(ctx, CtrlMessage{
+		pullResp, err := e.request(ctx, CtrlMessage{
 			Kind:       "tx_pull",
 			TransferID: txID,
 			RemotePath: remotePath,
@@ -349,6 +351,10 @@ func (e *PeerEngine) DownloadFile(
 			}
 			return TransferResult{}, false, err
 		}
+		actualSize := pullResp.Size
+		if actualSize < 0 {
+			actualSize = expectedSize
+		}
 
 		for {
 			select {
@@ -358,6 +364,7 @@ func (e *PeerEngine) DownloadFile(
 						SavedPath: msg.SavedPath,
 						FinalName: msg.FinalName,
 						Skipped:   msg.Skipped,
+						Size:      actualSize,
 					}, false, nil
 				}
 				if msg.Kind == "tx_error" {

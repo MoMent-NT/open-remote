@@ -177,6 +177,7 @@ class MobileDownloads extends ChangeNotifier {
       files.add((File(saved), ''));
     }
     final added = <DownloadRecord>[];
+    var skipped = false;
     for (final (index, (file, folder)) in files.indexed) {
       final name = file.uri.pathSegments.last;
       var location = file.path;
@@ -184,6 +185,7 @@ class MobileDownloads extends ChangeNotifier {
       try {
         size = await file.length();
       } on FileSystemException {
+        skipped = true;
         continue;
       }
       if (_android) {
@@ -195,6 +197,8 @@ class MobileDownloads extends ChangeNotifier {
           });
           if (published != null) location = published;
         } on PlatformException {
+          // Keep the private copy; it still opens and shares.
+        } on MissingPluginException {
           // Keep the private copy; it still opens and shares.
         }
       }
@@ -212,7 +216,9 @@ class MobileDownloads extends ChangeNotifier {
     }
     if (_android && task['isDir'] == true) {
       final leftovers = Directory(saved);
-      if (await leftovers.exists() &&
+      if (!skipped &&
+          added.length == files.length &&
+          await leftovers.exists() &&
           added.every((record) => record.location.startsWith('content:'))) {
         try {
           await leftovers.delete(recursive: true);

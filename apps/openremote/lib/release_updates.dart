@@ -383,6 +383,7 @@ class ReleaseUpdates extends ChangeNotifier {
   bool _polling = false;
   int _checkFailures = 0;
   Future<void>? _pending;
+  Future<void>? _downloadPending;
   Future<void>? _previousCleanup;
   bool _disposed = false;
   bool _handoff = false;
@@ -418,13 +419,16 @@ class ReleaseUpdates extends ChangeNotifier {
     notifyListeners();
   }
 
-  static Version? _policyVersion(Object? raw) {
+  static Version? _policyVersion(Object? raw, String installed) {
     if (raw is! String) return null;
     final trimmed = raw.trim();
     final tag = (trimmed.startsWith('v') || trimmed.startsWith('MF'))
         ? trimmed
         : 'v$trimmed';
-    return _tagPattern.hasMatch(tag) ? _parseVersion(tag) : null;
+    if (!_tagPattern.hasMatch(tag) || !_matchesTagChannel(tag, installed)) {
+      return null;
+    }
+    return _parseVersion(tag);
   }
 
   String? get _packageName => kIsWeb
@@ -521,7 +525,7 @@ class ReleaseUpdates extends ChangeNotifier {
   }
 
   Future<void> check() {
-    if (_disposed || !supported || busy || _handoff) {
+    if (_disposed || !supported || busy || _downloadPending != null || _handoff) {
       return Future.value();
     }
     return _pending ??= _check().whenComplete(() => _pending = null);
@@ -572,7 +576,11 @@ class ReleaseUpdates extends ChangeNotifier {
       final withdrawn = <Version>{};
       final yanked = policy['yanked'];
       if (yanked is List) {
-        withdrawn.addAll(yanked.map(_policyVersion).whereType<Version>());
+        withdrawn.addAll(
+          yanked
+              .map((item) => _policyVersion(item, build.version))
+              .whereType<Version>(),
+        );
       }
       for (final entry in entries) {
         final tag = entry['tag_name'];
@@ -584,7 +592,7 @@ class ReleaseUpdates extends ChangeNotifier {
           withdrawn.add(_parseVersion(tag));
         }
       }
-      final globalMinimum = _policyVersion(policy['min_version']);
+      final globalMinimum = _policyVersion(policy['min_version'], build.version);
       Version? minimum = globalMinimum;
       AppRelease? newest;
       AppRelease? current;
@@ -647,14 +655,16 @@ class ReleaseUpdates extends ChangeNotifier {
         if (candidate > version &&
             (newest == null || candidate > newest.version)) {
           newest = entryRelease;
-          minimum = globalMinimum ?? _policyVersion(entry['min_version']);
+          minimum =
+              globalMinimum ??
+              _policyVersion(entry['min_version'], build.version);
         }
       }
       if (_disposed) return;
       _checkFailures = 0;
       // Keep a prepared installer pinned unless the feed explicitly
       // withdraws it or raises the minimum beyond its version.
-      final prepared = _policyVersion(_downloadTag);
+      final prepared = _policyVersion(_downloadTag, build.version);
       if (_archive != null && prepared != null) {
         if (withdrawn.contains(prepared) ||
             (minimum != null && prepared < minimum)) {
@@ -899,7 +909,14 @@ class ReleaseUpdates extends ChangeNotifier {
     return entries;
   }
 
-  Future<void> download() async {
+  Future<void> download() {
+    if (_disposed) return Future.value();
+    return _downloadPending ??= _runDownload().whenComplete(() {
+      _downloadPending = null;
+    });
+  }
+
+  Future<void> _runDownload() async {
     await _pending;
     final selected = release;
     final asset = _packageName;
@@ -1081,7 +1098,7 @@ class ReleaseUpdates extends ChangeNotifier {
 
   Future<void> install(Future<void> Function() prepareToQuit) async {
     await _pending;
-    if (_disposed || busy || !canInstall) return;
+    if (_disposed || busy || _downloadPending != null || !canInstall) return;
     if (isAndroid) {
       await _offerAndroid();
       return;

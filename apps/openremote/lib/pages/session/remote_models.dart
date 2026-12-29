@@ -341,6 +341,7 @@ class RemoteTarget {
 
   RemoteTarget withMode(String mode) => RemoteTarget(
     server: server,
+    resolveServer: resolveServer,
     token: token,
     source: source,
     target: target,
@@ -360,6 +361,7 @@ class RemoteTarget {
   RemoteTarget withVerificationCode(String code, {required bool save}) =>
       RemoteTarget(
         server: server,
+        resolveServer: resolveServer,
         token: token,
         source: source,
         target: target,
@@ -377,7 +379,7 @@ class RemoteTarget {
       );
 
   Map<String, Object> toArguments() => {
-    'server': server,
+    'server': currentServer,
     'token': token,
     'source': source,
     if (target.isNotEmpty) 'target': target,

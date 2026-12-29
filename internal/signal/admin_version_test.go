@@ -34,6 +34,23 @@ func TestCompareAppVersion(t *testing.T) {
 	if compareAppVersion("", "0.1.0") >= 0 || compareAppVersion("0.1.0", "") <= 0 {
 		t.Fatal("expected unknown version to sort below valid versions")
 	}
+	ab := compareAppVersion("MF0.1.3-B", "0.0.1")
+	ba := compareAppVersion("0.0.1", "MF0.1.3-B")
+	if ab == 0 || ab != -ba {
+		t.Fatalf("expected antisymmetric cross-channel order, got ab=%d ba=%d", ab, ba)
+	}
+	if compareOptionalVersion("MF0.1.3-B", "", "0.0.1", "", false) != -compareOptionalVersion("0.0.1", "", "MF0.1.3-B", "", false) {
+		t.Fatal("expected antisymmetric compareOptionalVersion across channels")
+	}
+	if compareAppVersion("MF0.1.4-B", "MF0.1.3-B") <= 0 || compareAppVersion("MF0.1.3-B", "MF0.1.4-B") >= 0 {
+		t.Fatal("expected MF0.1.4-B > MF0.1.3-B")
+	}
+	if compareAppVersion("MF0.1.3-B", "MF0.1.3-B.preview.1") >= 0 {
+		t.Fatal("expected MF0.1.3-B < MF0.1.3-B.preview.1 (SemVer prerelease order)")
+	}
+	if compareAppVersion("MF0.1.3-B.preview.1", "MF0.1.3-B.preview.2") >= 0 {
+		t.Fatal("expected MF0.1.3-B.preview.1 < MF0.1.3-B.preview.2")
+	}
 }
 
 func TestAdminDeviceAndOverviewVersions(t *testing.T) {

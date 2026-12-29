@@ -445,10 +445,10 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun importFile(root: File, uri: Uri): String {
-        val name = contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+        val displayName = contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
             if (it.moveToFirst()) it.getString(0) else null
-        }?.substringAfterLast('/')?.substringAfterLast('\\')?.filter { !it.isISOControl() }
-            ?.take(120)?.takeIf { it.isNotBlank() && it != "." && it != ".." } ?: "Imported file"
+        }
+        val name = sanitizeImportName(displayName)
         var destination = File(root, name)
         var index = 1
         while (!destination.createNewFile()) destination = File(root, "${index++}-$name")
@@ -460,6 +460,44 @@ class MainActivity : FlutterActivity() {
             throw error
         }
         return destination.path
+    }
+
+    internal companion object {
+        private fun takeCodeUnitsSafe(s: String, limit: Int): String {
+            if (limit <= 0) return ""
+            if (s.length <= limit) return s
+            var end = limit
+            if (Character.isHighSurrogate(s[end - 1])) {
+                end--
+            }
+            return s.substring(0, end)
+        }
+
+        internal fun sanitizeImportName(raw: String?, maxLength: Int = 120): String {
+            val cleaned = raw
+                ?.substringAfterLast('/')
+                ?.substringAfterLast('\\')
+                ?.filter { !it.isISOControl() }
+                ?.trim()
+                ?.takeIf { it.isNotBlank() && it != "." && it != ".." }
+                ?: return "Imported file"
+            if (cleaned.length <= maxLength) return cleaned
+            val lastDot = cleaned.lastIndexOf('.')
+            if (lastDot > 0 && lastDot < cleaned.length - 1) {
+                val ext = cleaned.substring(lastDot)
+                if (ext.length <= 24 && ext.length < maxLength) {
+                    val stem = takeCodeUnitsSafe(cleaned.substring(0, lastDot), maxLength - ext.length)
+                        .trimEnd('.', ' ')
+                    if (stem.isNotEmpty() && stem != "." && stem != "..") {
+                        return stem + ext
+                    }
+                }
+            }
+            return takeCodeUnitsSafe(cleaned, maxLength)
+                .trimEnd('.', ' ')
+                .takeIf { it.isNotBlank() && it != "." && it != ".." }
+                ?: "Imported file"
+        }
     }
 
     private fun share(uri: Uri, mimeType: String) {

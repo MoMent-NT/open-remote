@@ -168,9 +168,21 @@ func (m *TransferManager) Enqueue(direction string, items []EnqueueItem, destDir
 	default:
 	}
 	created := make([]*managedTask, 0, len(items))
+	var rejected []string
+	recordRejected := func(it EnqueueItem) {
+		name := strings.TrimSpace(it.Name)
+		if name == "" {
+			name = strings.TrimSpace(baseAnySlash(it.Path))
+		}
+		if name == "" {
+			name = "<empty>"
+		}
+		rejected = append(rejected, name)
+	}
 	for _, it := range items {
 		p := it.Path
 		if strings.TrimSpace(p) == "" || p == VirtualComputerPath {
+			recordRejected(it)
 			continue
 		}
 		isDir := it.IsDir
@@ -179,12 +191,14 @@ func (m *TransferManager) Enqueue(direction string, items []EnqueueItem, destDir
 		if direction == TaskDirectionUpload {
 			fi, statErr := os.Lstat(p)
 			if statErr != nil || (!fi.IsDir() && !fi.Mode().IsRegular()) {
+				recordRejected(it)
 				continue
 			}
 			isDir = fi.IsDir()
 			size = fi.Size()
 			modTime = fi.ModTime().Unix()
 			if isDir && isDriveRoot(filepath.Clean(p)) {
+				recordRejected(it)
 				continue
 			}
 		}
@@ -237,6 +251,15 @@ func (m *TransferManager) Enqueue(direction string, items []EnqueueItem, destDir
 	}
 	m.emitTasks()
 	m.signalWake()
+	if len(rejected) > 0 {
+		preview := rejected
+		suffix := ""
+		if len(preview) > 3 {
+			preview = preview[:3]
+			suffix = "…"
+		}
+		return out, fmt.Errorf("部分项目不支持传输（已跳过 %d/%d 项：%s%s）", len(rejected), len(items), strings.Join(preview, "、"), suffix)
+	}
 	return out, nil
 }
 
@@ -614,9 +637,20 @@ func (m *TransferManager) runTask(ctx context.Context, t *managedTask) {
 			return
 		}
 		lastSavedPath = res.SavedPath
+		actualSize := res.Size
+		if actualSize < 0 {
+			actualSize = f.size
+		}
 
 		m.mu.Lock()
-		t.completedBytes += f.size
+		if actualSize != f.size {
+			t.totalBytes += actualSize - f.size
+			if t.totalBytes < 0 {
+				t.totalBytes = 0
+			}
+			t.files[idx].size = actualSize
+		}
+		t.completedBytes += actualSize
 		t.currentFileBytes = 0
 		t.transferredBytes = t.completedBytes
 		t.completedFiles++
@@ -664,7 +698,9 @@ func (m *TransferManager) prepareTask(ctx context.Context, t *managedTask) error
 	if t.direction == TaskDirectionUpload {
 		walk, err = WalkDir(t.sourcePath, 0, 0)
 	} else {
-		walk, err = m.engine.RemoteWalkDir(ctx, t.sourcePath)
+		walkCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+		walk, err = m.engine.RemoteWalkDir(walkCtx, t.sourcePath)
+		cancel()
 	}
 	if err != nil {
 		return err
@@ -685,8 +721,10 @@ func (m *TransferManager) prepareTask(ctx context.Context, t *managedTask) error
 	for _, d := range walk.Dirs {
 		dirs = append(dirs, path.Join(root.Name, d))
 	}
+	var totalBytes int64
 	files := make([]taskFile, 0, len(walk.Files))
 	for _, f := range walk.Files {
+		totalBytes += f.Size
 		files = append(files, taskFile{
 			srcPath: f.AbsPath,
 			relPath: path.Join(root.Name, f.RelPath),
@@ -700,7 +738,7 @@ func (m *TransferManager) prepareTask(ctx context.Context, t *managedTask) error
 	t.dirsToCreate = dirs
 	t.files = files
 	t.totalFiles = len(files)
-	t.totalBytes = walk.TotalBytes
+	t.totalBytes = totalBytes
 	m.dirty.Store(true)
 	m.mu.Unlock()
 	return nil
