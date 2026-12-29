@@ -28,6 +28,10 @@
       {
         "name": "open-remote-windows-x64.zip",
         "sha256": "a303dfbe0fb65f725626d3b234e7c66c64fe04b2a9dbe8561da406a0e9526cee"
+      },
+      {
+        "name": "open-remote-android.apk",
+        "sha256": "bed1ae90891035090534a401ca8c6a64c663d907d382e8e19e24860f4f896535"
       }
     ]
   },
