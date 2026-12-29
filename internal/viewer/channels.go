@@ -275,7 +275,7 @@ func (s *viewerSession) handleQualityChannelMessage(dc *webrtc.DataChannel, mess
 			s.mediaOutput.activeCodec = reply.Codec
 		}
 		for i := range reply.Codecs {
-			reply.Codecs[i].SoftwareDecode = slices.Contains(SoftwareCodecs, reply.Codecs[i].Codec)
+			reply.Codecs[i].SoftwareDecode = slices.Contains(s.softCodecs, reply.Codecs[i].Codec)
 		}
 		s.out.event(Event{Kind: reply.Kind, ID: reply.ID, Error: reply.Error, ErrorCode: reply.ErrorCode, Codec: reply.Codec,
 			CodecPreference: hostio.JoinCodecChoice(reply.Preference, reply.PreferredBackend), Codecs: reply.Codecs,

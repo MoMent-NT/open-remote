@@ -142,6 +142,8 @@ func (e *PeerEngine) onDataFrame(txID uint32, offset uint64, payload []byte) {
 		rx.finishPending = false
 		_ = rx.file.Close()
 		rx.file = nil
+		_ = os.Remove(rx.partPath)
+		_ = os.Remove(rx.metaPath)
 		e.mu.Lock()
 		if e.receivers[txID] == rx {
 			delete(e.receivers, txID)

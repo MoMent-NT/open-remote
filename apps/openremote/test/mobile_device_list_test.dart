@@ -610,7 +610,7 @@ void main() {
     expect(pairs, hasLength(2));
     expect(pairs.join(), isNot(contains(local.token)));
     expect(pairs.join(), isNot(contains('alice@example.com')));
-    state.forgetLan(a.id);
+    await state.forgetLan(a.id);
     expect(prefs.getStringList('lan.pairs.v1'), hasLength(1));
     await tester.pumpAndSettle();
     expect(state.devices.single.id,b.id);

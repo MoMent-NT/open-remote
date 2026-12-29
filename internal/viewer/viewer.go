@@ -17,6 +17,7 @@ import (
 	"net"
 	"net/http/httptrace"
 	"net/url"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -257,8 +258,14 @@ func Run(ctx context.Context, origin string, includeLoopback bool, input io.Read
 
 // RunWithCodecs runs a viewer session advertising the given decodable video codecs.
 func RunWithCodecs(ctx context.Context, origin string, includeLoopback bool, codecs []string, input io.Reader, out io.Writer) error {
+	return RunWithCodecOptions(ctx, origin, includeLoopback, codecs, SoftwareCodecs, input, out)
+}
+
+// RunWithCodecOptions runs a viewer session with per-session decodable and
+// software-decoded video codec lists, avoiding mutation of SoftwareCodecs.
+func RunWithCodecOptions(ctx context.Context, origin string, includeLoopback bool, codecs, softCodecs []string, input io.Reader, out io.Writer) error {
 	writer := &output{writer: out}
-	err := runWithCodecs(ctx, origin, includeLoopback, codecs, input, writer, false)
+	err := runWithCodecs(ctx, origin, includeLoopback, codecs, softCodecs, input, writer, false)
 	if err != nil && !errors.Is(err, context.Canceled) {
 		event := Event{Kind: "error", Error: err.Error()}
 		var remote *signalingError
@@ -281,7 +288,7 @@ func RunLoopback(ctx context.Context, origin string, input io.Reader, out io.Wri
 		return fmt.Errorf("本地查看器仅允许 IPv4 回环信令")
 	}
 	writer := &output{writer: out}
-	err = runWithCodecs(ctx, origin, true, DecodableCodecs, input, writer, true)
+	err = runWithCodecs(ctx, origin, true, DecodableCodecs, SoftwareCodecs, input, writer, true)
 	if err != nil && !errors.Is(err, context.Canceled) {
 		writer.event(Event{Kind: "error", Error: err.Error()})
 	}
@@ -329,6 +336,7 @@ type viewerSession struct {
 	color            colorViewer
 	fec              *fecReceiver
 	nativeCodecs     []string
+	softCodecs       []string
 	channels         map[string]*webrtc.DataChannel
 	cursorWanted     bool
 	richClipboard    *hostio.ClipboardSender
@@ -373,7 +381,7 @@ func (s *viewerSession) close() {
 	}
 }
 
-func runWithCodecs(ctx context.Context, origin string, includeLoopback bool, codecs []string, input io.Reader, out *output, loopbackOnly bool) error {
+func runWithCodecs(ctx context.Context, origin string, includeLoopback bool, codecs, softCodecs []string, input io.Reader, out *output, loopbackOnly bool) error {
 	if len(codecs) == 0 {
 		codecs = DecodableCodecs
 	}
@@ -559,6 +567,7 @@ func runWithCodecs(ctx context.Context, origin string, includeLoopback bool, cod
 
 		canRejoin:       account && !display && !loopbackOnly && !lan,
 		nativeCodecs:    codecs,
+		softCodecs:      slices.Clone(softCodecs),
 		ctx:             ctx,
 		startupStage:    startupStage,
 		observeStartup:  join.ObserveStartup,
@@ -602,7 +611,7 @@ func runWithCodecs(ctx context.Context, origin string, includeLoopback bool, cod
 		return err
 	}
 	answerSDP := hostio.AdvertiseCodecs(s.pc.LocalDescription().SDP, codecs)
-	answerSDP = hostio.AdvertiseSoftCodecs(answerSDP, SoftwareCodecs)
+	answerSDP = hostio.AdvertiseSoftCodecs(answerSDP, s.softCodecs)
 	answerSDP = hostio.AdvertiseFEC(answerSDP, hostio.FECXOR1)
 	if s.multiScreen.enabled {
 		answerSDP = hostio.AdvertiseMultiScreen(answerSDP)

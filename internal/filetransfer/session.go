@@ -13,6 +13,8 @@ import (
 	"fmt"
 	"github.com/pepedd864/open-remote/internal/logging"
 	"io"
+	"net"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -56,6 +58,7 @@ type HostEvent struct {
 type ClientCommand struct {
 	Kind            string        `json:"kind"`
 	ReqID           string        `json:"reqId,omitempty"`
+	Server          string        `json:"server,omitempty"`
 	Token           string        `json:"token,omitempty"`
 	Source          string        `json:"source,omitempty"`
 	Target          string        `json:"target,omitempty"`
@@ -113,22 +116,55 @@ func (w *jsonLineWriter) write(v any) {
 	_ = w.enc.Encode(v)
 }
 
+const maxJSONLineBytes = 32 << 20
+
+func readLineCapped(br *bufio.Reader, limit int) (line []byte, tooLong bool, err error) {
+	var buf []byte
+	for {
+		frag, rerr := br.ReadSlice('\n')
+		if rerr == bufio.ErrBufferFull {
+			if !tooLong && len(buf)+len(frag) <= limit {
+				buf = append(buf, frag...)
+			} else {
+				tooLong = true
+				buf = nil
+			}
+			continue
+		}
+		if len(frag) > 0 {
+			if !tooLong && len(buf)+len(frag) <= limit {
+				buf = append(buf, frag...)
+			} else {
+				tooLong = true
+				buf = nil
+			}
+		}
+		if rerr == nil || rerr == io.EOF {
+			return buf, tooLong, rerr
+		}
+		return nil, false, rerr
+	}
+}
+
 func readJSONLines[T any](ctx context.Context, r io.Reader, out chan<- T) {
 	defer close(out)
-	scan := bufio.NewScanner(r)
-	scan.Buffer(make([]byte, 4096), 512<<10)
-	for scan.Scan() {
-		line := strings.TrimSpace(scan.Text())
-		if line == "" {
-			continue
+	br := bufio.NewReaderSize(r, 64<<10)
+	for {
+		raw, tooLong, err := readLineCapped(br, maxJSONLineBytes)
+		if !tooLong && len(raw) > 0 {
+			line := strings.TrimSpace(string(raw))
+			if line != "" {
+				var item T
+				if json.Unmarshal([]byte(line), &item) == nil {
+					select {
+					case out <- item:
+					case <-ctx.Done():
+						return
+					}
+				}
+			}
 		}
-		var item T
-		if json.Unmarshal([]byte(line), &item) != nil {
-			continue
-		}
-		select {
-		case out <- item:
-		case <-ctx.Done():
+		if err != nil {
 			return
 		}
 	}
@@ -406,6 +442,40 @@ type activeClientConn struct {
 	mgr    *TransferManager
 }
 
+func isLoopbackOrigin(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Scheme != "http" || u.Host == "" {
+		return false
+	}
+	host := u.Hostname()
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+func resolveConnectOrigin(cfg SessionConfig, override string) (origin string, includeLoopback bool, err error) {
+	origin = strings.TrimSpace(cfg.Origin)
+	includeLoopback = cfg.IncludeLoopback
+	ov := strings.TrimSpace(override)
+	if ov == "" || ov == origin {
+		return origin, includeLoopback, nil
+	}
+	u, parseErr := url.Parse(ov)
+	if parseErr != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return "", false, fmt.Errorf("服务器地址无效")
+	}
+	ovLoopback := isLoopbackOrigin(ov)
+	if cfg.LoopbackOnly && !ovLoopback {
+		return "", false, fmt.Errorf("仅允许回环信令地址")
+	}
+	if origin == "" || (isLoopbackOrigin(origin) && ovLoopback) {
+		return ov, includeLoopback || ovLoopback, nil
+	}
+	return "", false, fmt.Errorf("不允许切换信令服务器地址")
+}
+
 // RunFilesClient exposes both immediate local filesystem operations and a
 // managed WebRTC file-transfer connection over line-delimited JSON stdin/stdout.
 func RunFilesClient(ctx context.Context, cfg SessionConfig, in io.Reader, out io.Writer) error {
@@ -472,9 +542,16 @@ func RunFilesClient(ctx context.Context, cfg SessionConfig, in io.Reader, out io
 				}
 			}
 			emit(ClientEvent{Kind: "state", State: "connecting"})
+			origin, includeLoopback, err := resolveConnectOrigin(cfg, cmd.Server)
+			if err != nil {
+				if connCtx.Err() == nil {
+					emit(ClientEvent{Kind: "state", State: "failed", Error: err.Error()})
+				}
+				return
+			}
 			setup, stopSetup := context.WithTimeout(connCtx, 90*time.Second)
 			defer stopSetup()
-			ws, err := sigclient.DialAuthorized(setup, cfg.Origin, "controller", cmd.Token)
+			ws, err := sigclient.DialAuthorized(setup, origin, "controller", cmd.Token)
 			if err != nil {
 				stopSetup()
 				if connCtx.Err() == nil {
@@ -564,7 +641,7 @@ func RunFilesClient(ctx context.Context, cfg SessionConfig, in io.Reader, out io
 				}
 			})
 			defer watchdog.Stop()
-			pc, err := newFilesPeerConnection(cfg.IncludeLoopback, cfg.LoopbackOnly, accepted)
+			pc, err := newFilesPeerConnection(includeLoopback, cfg.LoopbackOnly, accepted)
 			if err != nil {
 				stopSetup()
 				emit(ClientEvent{Kind: "state", State: "failed", Error: err.Error()})

@@ -138,6 +138,7 @@ type stream struct {
 	mu            sync.Mutex
 	readDeadline  time.Time
 	writeDeadline time.Time
+	readWake      chan struct{}
 }
 
 // dial 依次尝试每个客户端。站点给出明确答复后不再换客户端。
@@ -203,7 +204,7 @@ func (s *Site) JoinSlot(ctx context.Context, room, slot string) (net.Conn, error
 	}
 	ws.SetReadLimit(MaxFrame)
 	ctx, cancel := context.WithCancel(ctx)
-	c := &stream{ws: ws, ctx: ctx, cancel: cancel, local: Addr{Room: room, Role: "self"}, frames: make(chan frame, 4)}
+	c := &stream{ws: ws, ctx: ctx, cancel: cancel, local: Addr{Room: room, Role: "self"}, frames: make(chan frame, 4), readWake: make(chan struct{})}
 	go c.readLoop()
 	return c, nil
 }
@@ -246,9 +247,17 @@ func noticeError(data []byte) error {
 func (c *stream) LocalAddr() net.Addr  { return c.local }
 func (c *stream) RemoteAddr() net.Addr { return Addr{Room: c.local.Room, Role: "peer"} }
 
+func (c *stream) wakeReadLocked() {
+	if c.readWake != nil {
+		close(c.readWake)
+	}
+	c.readWake = make(chan struct{})
+}
+
 func (c *stream) SetDeadline(t time.Time) error {
 	c.mu.Lock()
 	c.readDeadline, c.writeDeadline = t, t
+	c.wakeReadLocked()
 	c.mu.Unlock()
 	return nil
 }
@@ -256,6 +265,7 @@ func (c *stream) SetDeadline(t time.Time) error {
 func (c *stream) SetReadDeadline(t time.Time) error {
 	c.mu.Lock()
 	c.readDeadline = t
+	c.wakeReadLocked()
 	c.mu.Unlock()
 	return nil
 }
@@ -283,26 +293,41 @@ func (c *stream) Read(p []byte) (int, error) {
 		}
 		c.mu.Lock()
 		at := c.readDeadline
+		if c.readWake == nil {
+			c.readWake = make(chan struct{})
+		}
+		wake := c.readWake
 		c.mu.Unlock()
 		var expired <-chan time.Time
+		var timer *time.Timer
 		if !at.IsZero() {
 			left := time.Until(at)
 			if left <= 0 {
 				return 0, timeoutError{}
 			}
-			timer := time.NewTimer(left)
-			defer timer.Stop()
+			timer = time.NewTimer(left)
 			expired = timer.C
 		}
 		select {
 		case f := <-c.frames:
+			if timer != nil {
+				timer.Stop()
+			}
 			if f.err != nil {
 				return 0, c.failure(f.err, true)
 			}
 			c.pending = f.data
+		case <-wake:
+			if timer != nil {
+				timer.Stop()
+			}
+			continue
 		case <-expired:
 			return 0, timeoutError{}
 		case <-c.ctx.Done():
+			if timer != nil {
+				timer.Stop()
+			}
 			return 0, net.ErrClosed
 		}
 	}

@@ -110,6 +110,15 @@ func (l *blindLink) stop() {
 	}
 }
 
+func (n *node) stopLink(l *blindLink) {
+	if l == nil {
+		return
+	}
+	n.mu.Lock()
+	l.stop()
+	n.mu.Unlock()
+}
+
 func (l *blindLink) stopPresence() {
 	if l.cancel != nil {
 		l.cancel()
@@ -472,13 +481,11 @@ func (n *node) blindPresence(ctx context.Context, site *blindsignal.Site, l *bli
 				if h.Device.ID != p.ID || h.Device.Pin != w.pin || h.Target != n.self.ID || (h.Room != "" && h.Room != l.room) {
 					return errDenied
 				}
-				_, link := n.forgetRemote(p.ID, w.pin, l.room, w)
-				if w.write(hello{Kind: "unpaired"}) == nil {
+				acked, link := n.forgetRemote(p.ID, w.pin, l.room, 0, true, w)
+				if acked && w.write(hello{Kind: "unpaired"}) == nil {
 					w.waitClose(3 * time.Second)
 				}
-				if link != nil {
-					link.stop()
-				}
+				n.stopLink(link)
 				return nil
 			}
 			if h.Kind != "online" || h.Device.ID != p.ID || h.Device.Pin != w.pin || h.Device.Platform != p.Platform || h.Target != n.self.ID {
@@ -563,13 +570,11 @@ func (n *node) blindPresence(ctx context.Context, site *blindsignal.Site, l *bli
 						report("", false)
 					}
 					stop()
-					_, link := n.forgetRemote(p.ID, w.pin, l.room, w)
-					if w.write(hello{Kind: "unpaired"}) == nil {
+					acked, link := n.forgetRemote(p.ID, w.pin, l.room, 0, true, w)
+					if acked && w.write(hello{Kind: "unpaired"}) == nil {
 						w.waitClose(3 * time.Second)
 					}
-					if link != nil {
-						link.stop()
-					}
+					n.stopLink(link)
 					return nil
 				case "unpaired":
 					select {

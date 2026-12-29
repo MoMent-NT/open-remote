@@ -6,6 +6,7 @@
 package appupdate
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"encoding/base64"
@@ -25,6 +26,13 @@ var feedURLs = []string{
 	"https://cdn.jsdelivr.net/gh/MoMent-NT/open-remote@master/.github/update-feed.signed.json",
 	"https://fastly.jsdelivr.net/gh/MoMent-NT/open-remote@master/.github/update-feed.signed.json",
 	"https://raw.githubusercontent.com/MoMent-NT/open-remote/master/.github/update-feed.signed.json",
+}
+
+var plainFeedURLs = []string{
+	"https://raw.githubusercontent.com/MoMent-NT/open-remote/master/.github/update-feed.json",
+	"https://openremote.m2nt.xyz/update-feed.json",
+	"https://cdn.jsdelivr.net/gh/MoMent-NT/open-remote@master/.github/update-feed.json",
+	"https://fastly.jsdelivr.net/gh/MoMent-NT/open-remote@master/.github/update-feed.json",
 }
 
 // SignedFeed is a verified copy of OpenRemote's signed release feed.
@@ -169,6 +177,191 @@ func FetchSignedFeed(ctx context.Context, client *http.Client, urls []string, ke
 			return nil, ctx.Err()
 		}
 		return nil, errors.New("no valid signed update feed was reachable")
+	}
+	return result, nil
+}
+
+// ParsePlainFeed decodes an unsigned update-feed.json (either a bare release
+// array or a policy object containing "releases").
+func ParsePlainFeed(body []byte) (*SignedFeed, error) {
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) == 0 {
+		return nil, errors.New("empty update feed")
+	}
+	if trimmed[0] == '[' {
+		var releases []FeedRelease
+		if err := json.Unmarshal(trimmed, &releases); err != nil {
+			return nil, err
+		}
+		return &SignedFeed{Releases: releases}, nil
+	}
+	if trimmed[0] != '{' {
+		return nil, errors.New("invalid update feed format")
+	}
+	var raw struct {
+		Serial   int            `json:"serial"`
+		Pages    []string       `json:"pages"`
+		Yanked   []string       `json:"yanked"`
+		Releases *[]FeedRelease `json:"releases"`
+	}
+	if err := json.Unmarshal(trimmed, &raw); err != nil {
+		return nil, err
+	}
+	if raw.Releases == nil {
+		return nil, errors.New("invalid update feed object: missing releases")
+	}
+	pages := make([]string, 0, len(raw.Pages))
+	for _, page := range raw.Pages {
+		if strings.HasPrefix(page, "https://") && strings.Contains(page, "{tag}") {
+			pages = append(pages, page)
+		}
+	}
+	return &SignedFeed{
+		Serial:   raw.Serial,
+		Pages:    pages,
+		Yanked:   raw.Yanked,
+		Releases: *raw.Releases,
+	}, nil
+}
+
+func newestPlainFeedTag(feed *SignedFeed) (string, parsedReleaseVersion, bool) {
+	var bestRaw string
+	var best parsedReleaseVersion
+	found := false
+	for _, rel := range feed.Releases {
+		if rel.Draft || rel.Prerelease || rel.Yanked {
+			continue
+		}
+		raw := strings.TrimPrefix(rel.TagName, "v")
+		if strings.HasPrefix(rel.TagName, "v") && strings.HasPrefix(raw, "MF") {
+			continue
+		}
+		ver, err := parseReleaseVersion(raw)
+		if err != nil {
+			continue
+		}
+		take := !found
+		if !take {
+			if ver.mf != best.mf {
+				take = ver.mf && !best.mf
+			} else if cmp, err := compareReleaseVersions(raw, bestRaw); err == nil && cmp > 0 {
+				take = true
+			}
+		}
+		if take {
+			bestRaw = raw
+			best = ver
+			found = true
+		}
+	}
+	return bestRaw, best, found
+}
+
+// FetchPlainFeed queries unsigned feed mirrors concurrently and returns the
+// freshest valid copy within the grace window.
+func FetchPlainFeed(ctx context.Context, client *http.Client, urls []string, grace time.Duration) (*SignedFeed, error) {
+	if len(urls) == 0 {
+		urls = plainFeedURLs
+	}
+	if client == nil {
+		client = &http.Client{Timeout: 10 * time.Second}
+	}
+	if grace <= 0 {
+		grace = 2 * time.Second
+	}
+	fetchCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+
+	var (
+		mu       sync.Mutex
+		best     *SignedFeed
+		bestRaw  string
+		bestVer  parsedReleaseVersion
+		hasVer   bool
+		gotOne   bool
+		timer    *time.Timer
+		doneOnce sync.Once
+	)
+	done := make(chan struct{})
+	finish := func() { doneOnce.Do(func() { close(done) }) }
+
+	var wg sync.WaitGroup
+	for _, rawURL := range urls {
+		wg.Add(1)
+		go func(target string) {
+			defer wg.Done()
+			req, err := http.NewRequestWithContext(fetchCtx, http.MethodGet, target, nil)
+			if err != nil {
+				return
+			}
+			req.Header.Set("Accept", "application/json")
+			req.Header.Set("User-Agent", "OpenRemote-Server")
+			resp, err := client.Do(req)
+			if err != nil {
+				return
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				return
+			}
+			body, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+			if err != nil {
+				return
+			}
+			feed, err := ParsePlainFeed(body)
+			if err != nil {
+				return
+			}
+			verRaw, ver, ok := newestPlainFeedTag(feed)
+			mu.Lock()
+			take := false
+			switch {
+			case best == nil:
+				take = true
+			case feed.Serial > best.Serial:
+				take = true
+			case feed.Serial == best.Serial && ok:
+				if !hasVer {
+					take = true
+				} else if ver.mf != bestVer.mf {
+					take = ver.mf && !bestVer.mf
+				} else if cmp, err := compareReleaseVersions(verRaw, bestRaw); err == nil && cmp > 0 {
+					take = true
+				}
+			}
+			if take {
+				best = feed
+				bestRaw = verRaw
+				bestVer = ver
+				hasVer = ok
+			}
+			if !gotOne {
+				gotOne = true
+				timer = time.AfterFunc(grace, finish)
+			}
+			mu.Unlock()
+		}(rawURL)
+	}
+	go func() {
+		wg.Wait()
+		finish()
+	}()
+
+	select {
+	case <-done:
+	case <-fetchCtx.Done():
+	}
+	mu.Lock()
+	if timer != nil {
+		timer.Stop()
+	}
+	result := best
+	mu.Unlock()
+	if result == nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, errors.New("no valid unsigned update feed was reachable")
 	}
 	return result, nil
 }

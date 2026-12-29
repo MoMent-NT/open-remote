@@ -13,8 +13,10 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:openremote_app/blind_pairing.dart';
+import 'package:openremote_app/file_transfer/file_transfer_service.dart';
 import 'package:openremote_app/file_transfer/file_transfer_window.dart';
 import 'package:openremote_app/file_transfer/files_process.dart';
+import 'package:openremote_app/file_transfer/mobile_files_page.dart';
 import 'package:openremote_app/incoming.dart' show rootNavigatorKey;
 import 'package:openremote_app/lan_directory.dart';
 import 'package:openremote_app/lan_ui.dart';
@@ -846,6 +848,332 @@ void main() {
     expect(phoneViewer, isNot(contains('sharePermissions?.microphone == true')));
     expect(phoneViewer, isNot(contains('sharePermissions?.gamepad == true')));
   });
+
+  testWidgets('#06 LanDirectory sends ackUnpair and replies after local save', (
+    tester,
+  ) async {
+    final peer = LanPeer('b' * 32, 'PeerPC', 'windows', 'c' * 64);
+    final prefs = _FlakyPrefs({
+      'lan.pairs.v1': [jsonEncode(peer.saved)],
+    });
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(nativeChannel, (_) async => 'TestPC');
+    messenger.setMockMethodCallHandler(vaultChannel, (call) async => switch (call.method) {
+      'unlockVaultRead' => 'f' * 64,
+      'unlockVaultWrite' => true,
+      _ => null,
+    });
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(nativeChannel, null);
+      messenger.setMockMethodCallHandler(vaultChannel, null);
+      AppState.testLanBridge = null;
+    });
+    final bridge = _FakeBridge();
+    AppState.testLanBridge = (_, _) async => bridge;
+    final state = AppState(appearance: ORAppearance());
+    addTearDown(state.dispose);
+    await state.lan.start(
+      prefs,
+      LocalDevice(id: 'd' * 32, name: 'Me', platform: 'windows'),
+    );
+    final initCmd = bridge.commands.firstWhere((c) => c['kind'] == 'init');
+    expect(initCmd['ackUnpair'], isTrue);
+    bridge._events.add({
+      'kind': 'ready',
+      'localPin': 'f' * 64,
+      'port': 0,
+      'origin': 'http://127.0.0.1:4567',
+      'token': 'lan:host',
+      'bindings': {peer.id: 'lan:tok1'},
+    });
+    await tester.pump();
+
+    // Persistence failure replies false.
+    prefs.failNextPairsWrite = true;
+    bridge._events.add({
+      'kind': 'unpaired',
+      'id': peer.id,
+      'token': 'lan:tok1',
+      'ref': 'ack-1',
+    });
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+    final failReply = bridge.commands.lastWhere(
+      (c) => c['kind'] == 'reply' && c['ref'] == 'ack-1',
+    );
+    expect(failReply['data'], isFalse);
+
+    // Re-pair and succeed persistence -> replies true.
+    bridge._events.add({
+      'kind': 'paired',
+      'device': peer.identity,
+      'token': 'lan:tok2',
+    });
+    await tester.pump();
+    bridge._events.add({
+      'kind': 'unpaired',
+      'id': peer.id,
+      'token': 'lan:tok2',
+      'ref': 'ack-2',
+    });
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+    final okReply = bridge.commands.lastWhere(
+      (c) => c['kind'] == 'reply' && c['ref'] == 'ack-2',
+    );
+    expect(okReply['data'], isTrue);
+  });
+
+  test('#07 MobileDownloads guards recursive delete when any file is skipped or unpublished', () {
+    final src = File('lib/file_transfer/mobile_downloads.dart').readAsStringSync();
+    expect(src, contains('var skipped = false;'));
+    expect(src, contains('skipped = true;'));
+    expect(src, contains('!skipped &&'));
+    expect(src, contains('added.length == files.length'));
+    expect(src, contains('on MissingPluginException'));
+  });
+
+  test('#15 RemoteTarget.withMode and withVerificationCode preserve resolveServer', () {
+    var url = 'http://127.0.0.1:8000';
+    final initial = RemoteTarget(
+      server: url,
+      resolveServer: () => url,
+      token: 'lan:example',
+      target: 'a',
+      source: 'b',
+      mode: 'view',
+    );
+    final withMode = initial.withMode('control');
+    final withCode = initial.withVerificationCode('123456', save: true);
+
+    url = 'http://127.0.0.1:8001';
+    expect(initial.currentServer, 'http://127.0.0.1:8001');
+    expect(withMode.currentServer, 'http://127.0.0.1:8001');
+    expect(withMode.toArguments()['server'], 'http://127.0.0.1:8001');
+    expect(withCode.currentServer, 'http://127.0.0.1:8001');
+    expect(withCode.toArguments()['server'], 'http://127.0.0.1:8001');
+  });
+
+  testWidgets('#16 MobileFilesPage reports backend failed entries on remote_delete', (
+    tester,
+  ) async {
+    final service = _MobileDeleteFakeService();
+    addTearDown(service.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ORTheme.build(brightness: Brightness.light),
+        home: MobileFilesPage(service: service, deviceName: 'Remote PC'),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.longPress(find.text('locked.txt'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Delete'));
+    await tester.pumpAndSettle();
+    // Confirm inside ORDialog.
+    await tester.tap(
+      find.descendant(
+        of: find.descendant(of: find.byType(ORDialog), matching: find.byType(ORButton)),
+        matching: find.text('Delete'),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(service.requests.any((r) => r.$1 == 'remote_delete'), isTrue);
+    expect(service.requests.any((r) => r.$1 == 'remote_list'), isTrue);
+    expect(find.textContaining('/Work/locked.txt'), findsOneWidget);
+    expect(find.textContaining('permission denied'), findsOneWidget);
+  });
+
+  test('#17 FileTransferService uses currentServer on start and reconnect', () async {
+    var url = 'http://127.0.0.1:4100';
+    final startedServers = <String>[];
+    final fake = _FakeBridge();
+    final service = FileTransferService(
+      RemoteTarget(
+        server: url,
+        resolveServer: () => url,
+        token: 'lan:tok',
+        source: 'phone',
+        target: 'host',
+      ),
+      startProcess: (_, server) async {
+        startedServers.add(server);
+        return fake;
+      },
+    );
+    addTearDown(service.dispose);
+
+    await service.connect();
+    expect(startedServers, ['http://127.0.0.1:4100']);
+    expect(fake.commands.last['kind'], 'connect');
+    expect(fake.commands.last['server'], 'http://127.0.0.1:4100');
+
+    url = 'http://127.0.0.1:4200';
+    await service.connect();
+    expect(fake.commands.last['kind'], 'connect');
+    expect(fake.commands.last['server'], 'http://127.0.0.1:4200');
+  });
+
+  test('#18 file transfer window and tab reject stale credentials after re-pair', () {
+    addTearDown(closeFileTransferTabs);
+    const oldTarget = RemoteTarget(
+      server: 'http://127.0.0.1:4100',
+      token: 'lan:old-tok',
+      source: 'phone',
+      target: 'host-1',
+      platform: 'windows',
+    );
+    const newTarget = RemoteTarget(
+      server: 'http://127.0.0.1:4200',
+      token: 'lan:new-tok',
+      source: 'phone',
+      target: 'host-1',
+      platform: 'windows',
+    );
+    final key = fileTransferTargetKey(oldTarget);
+    expect(fileTransferTargetKey(newTarget), key);
+
+    final windowArgs = jsonEncode({
+      'type': 'files',
+      'device': key,
+      ...oldTarget.toArguments(),
+    });
+    expect(filesWindowMatchesTarget(windowArgs, key, oldTarget), isTrue);
+    expect(filesWindowMatchesTarget(windowArgs, key, newTarget), isFalse);
+    expect(filesWindowMatchesTarget(windowArgs, key, oldTarget, relayOnly: true), isFalse);
+
+    var created = 0;
+    FileTransferService make(RemoteTarget t) {
+      created++;
+      return FileTransferService(t);
+    }
+
+    final first = obtainFileTransferTabForTest(oldTarget, createService: () => make(oldTarget));
+    final reused = obtainFileTransferTabForTest(oldTarget, createService: () => make(oldTarget));
+    expect(identical(reused, first), isTrue);
+    expect(created, 1);
+
+    final replaced = obtainFileTransferTabForTest(newTarget, createService: () => make(newTarget));
+    expect(identical(replaced, first), isFalse);
+    expect(replaced.target.token, 'lan:new-tok');
+    expect(created, 2);
+  });
+
+  test('#21 MainActivity sanitizes imported filenames while preserving extensions', () {
+    final src = File(
+      'android/app/src/main/kotlin/org/openremote/app/MainActivity.kt',
+    ).readAsStringSync();
+    expect(src, contains('internal fun sanitizeImportName('));
+    expect(src, contains('sanitizeImportName(displayName)'));
+    expect(src, contains('isHighSurrogate'));
+    expect(src, contains('return stem + ext'));
+  });
+
+  testWidgets('#25 LanDirectory.pinApps rolls back and throws save_failed when save fails', (
+    tester,
+  ) async {
+    const initialApp = QuickLaunchApp('win:0000000000000001', 'Edge');
+    const newApp = QuickLaunchApp('win:0000000000000002', 'Code');
+    final peer = LanPeer('b' * 32, 'PeerPC', 'windows', 'c' * 64)
+      ..apps = const [initialApp];
+    final prefs = _FlakyPrefs({
+      'lan.pairs.v1': [jsonEncode(peer.saved)],
+    });
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(nativeChannel, (_) async => 'TestPC');
+    messenger.setMockMethodCallHandler(vaultChannel, (call) async => switch (call.method) {
+      'unlockVaultRead' => 'f' * 64,
+      'unlockVaultWrite' => true,
+      _ => null,
+    });
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(nativeChannel, null);
+      messenger.setMockMethodCallHandler(vaultChannel, null);
+      AppState.testLanBridge = null;
+    });
+    AppState.testLanBridge = (_, _) async => _FakeBridge();
+    final state = AppState(appearance: ORAppearance());
+    addTearDown(state.dispose);
+    await state.lan.start(
+      prefs,
+      LocalDevice(id: 'd' * 32, name: 'Me', platform: 'windows'),
+    );
+
+    prefs.failNextPairsWrite = true;
+    await expectLater(
+      () => state.lan.pinApps(peer.id, const [initialApp, newApp]),
+      throwsA(isA<ORClientFailure>().having((e) => e.code, 'code', 'save_failed')),
+    );
+    expect(
+      state.lan.paired[peer.id]!.apps.map((a) => (a.appId, a.name)).toList(),
+      [(initialApp.appId, initialApp.name)],
+    );
+  });
+}
+
+class _MobileDeleteFakeService extends FileTransferService {
+  _MobileDeleteFakeService()
+    : super(
+        const RemoteTarget(
+          server: 'https://example.invalid',
+          token: 'test',
+          source: 'phone',
+          target: 'remote',
+        ),
+      ) {
+    state = 'connected';
+    remote
+      ..path = '/Work'
+      ..writable = true
+      ..entries = [
+        FileEntry({
+          'path': '/Work/locked.txt',
+          'name': 'locked.txt',
+          'kind': 'file',
+          'ext': 'txt',
+          'size': 12,
+          'modTime': 1764000000,
+          'mutable': true,
+        }),
+      ];
+  }
+
+  final requests = <(String, Map<String, Object?>)>[];
+
+  @override
+  Future<Map<String, dynamic>> request(
+    String kind, [
+    Map<String, Object?> params = const {},
+  ]) async {
+    requests.add((kind, params));
+    if (kind == 'remote_delete') {
+      return {
+        'deleted': <String>[],
+        'failed': {'/Work/locked.txt': 'permission denied'},
+      };
+    }
+    if (kind == 'remote_list') {
+      return {
+        'list': {
+          'path': params['path'] ?? '/Work',
+          'parentPath': '/',
+          'writable': true,
+          'entries': [
+            {
+              'path': '/Work/locked.txt',
+              'name': 'locked.txt',
+              'kind': 'file',
+              'ext': 'txt',
+              'size': 12,
+              'modTime': 1764000000,
+              'mutable': true,
+            },
+          ],
+        },
+      };
+    }
+    return {};
+  }
 }
 
 class _FlakyPrefs implements SharedPreferences {

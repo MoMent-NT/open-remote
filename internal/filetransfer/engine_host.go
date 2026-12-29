@@ -7,7 +7,200 @@ package filetransfer
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 )
+
+const ctrlBatchBudget = MaxCtrlMessageSize - (4 << 10)
+
+func marshalChunkWithSplit[T any](items []T, makeMsg func(part []T, done bool) CtrlMessage, isLast bool, out *[][]byte) error {
+	msg := makeMsg(items, isLast)
+	body, err := json.Marshal(msg)
+	if err != nil {
+		return err
+	}
+	if len(body) <= MaxCtrlMessageSize {
+		*out = append(*out, body)
+		return nil
+	}
+	if len(items) <= 1 {
+		return fmt.Errorf("目录条目过大，超过控制通道限制")
+	}
+	mid := len(items) / 2
+	if err := marshalChunkWithSplit(items[:mid], makeMsg, false, out); err != nil {
+		return err
+	}
+	return marshalChunkWithSplit(items[mid:], makeMsg, isLast, out)
+}
+
+func buildListDirBatches(reqID string, res ListResult) ([][]byte, error) {
+	base := ListResult{
+		Path:        res.Path,
+		DisplayPath: res.DisplayPath,
+		ParentPath:  res.ParentPath,
+		Writable:    res.Writable,
+		IsVirtual:   res.IsVirtual,
+	}
+	makeMsg := func(part []Entry, done bool) CtrlMessage {
+		chunk := base
+		chunk.Entries = part
+		return CtrlMessage{
+			Kind:  "list_dir_resp",
+			ReqID: reqID,
+			List:  &chunk,
+			Done:  done,
+		}
+	}
+	if len(res.Entries) == 0 {
+		body, err := json.Marshal(makeMsg(res.Entries, true))
+		if err != nil {
+			return nil, err
+		}
+		if len(body) > MaxCtrlMessageSize {
+			return nil, fmt.Errorf("目录响应过大，超过控制通道限制")
+		}
+		return [][]byte{body}, nil
+	}
+	baseBody, err := json.Marshal(makeMsg([]Entry{}, true))
+	if err != nil {
+		return nil, err
+	}
+	if len(baseBody) >= MaxCtrlMessageSize {
+		return nil, fmt.Errorf("目录响应头过大，超过控制通道限制")
+	}
+	budget := ctrlBatchBudget
+	if budget <= len(baseBody) {
+		budget = MaxCtrlMessageSize
+	}
+	var out [][]byte
+	start := 0
+	curBytes := len(baseBody)
+	for i := range res.Entries {
+		itemBody, err := json.Marshal(res.Entries[i])
+		if err != nil {
+			return nil, err
+		}
+		itemLen := len(itemBody) + 1
+		if i > start && (i-start >= CtrlBatchEntries || curBytes+itemLen > budget) {
+			if err := marshalChunkWithSplit(res.Entries[start:i], makeMsg, false, &out); err != nil {
+				return nil, err
+			}
+			start = i
+			curBytes = len(baseBody)
+		}
+		curBytes += itemLen
+	}
+	if err := marshalChunkWithSplit(res.Entries[start:], makeMsg, true, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func buildWalkDirBatches(reqID string, res WalkResult) ([][]byte, error) {
+	type walkItem struct {
+		isDir bool
+		dir   string
+		file  WalkFile
+	}
+	base := WalkResult{
+		RootName:   res.RootName,
+		RootPath:   res.RootPath,
+		TotalBytes: res.TotalBytes,
+	}
+	makeEmpty := func(done bool) CtrlMessage {
+		chunk := base
+		return CtrlMessage{
+			Kind:  "walk_dir_resp",
+			ReqID: reqID,
+			Walk:  &chunk,
+			Done:  done,
+		}
+	}
+	total := len(res.Dirs) + len(res.Files)
+	if total == 0 {
+		body, err := json.Marshal(makeEmpty(true))
+		if err != nil {
+			return nil, err
+		}
+		if len(body) > MaxCtrlMessageSize {
+			return nil, fmt.Errorf("目录扫描响应过大，超过控制通道限制")
+		}
+		return [][]byte{body}, nil
+	}
+	baseBody, err := json.Marshal(makeEmpty(true))
+	if err != nil {
+		return nil, err
+	}
+	if len(baseBody) >= MaxCtrlMessageSize {
+		return nil, fmt.Errorf("目录扫描响应头过大，超过控制通道限制")
+	}
+	makeMsg := func(part []walkItem, done bool) CtrlMessage {
+		chunk := base
+		for _, it := range part {
+			if it.isDir {
+				chunk.Dirs = append(chunk.Dirs, it.dir)
+			} else {
+				chunk.Files = append(chunk.Files, it.file)
+			}
+		}
+		return CtrlMessage{
+			Kind:  "walk_dir_resp",
+			ReqID: reqID,
+			Walk:  &chunk,
+			Done:  done,
+		}
+	}
+	budget := ctrlBatchBudget
+	if budget <= len(baseBody) {
+		budget = MaxCtrlMessageSize
+	}
+	var out [][]byte
+	cur := make([]walkItem, 0, min(total, CtrlBatchEntries))
+	curBytes := len(baseBody)
+	flush := func(done bool) error {
+		if len(cur) == 0 {
+			return nil
+		}
+		if err := marshalChunkWithSplit(cur, makeMsg, done, &out); err != nil {
+			return err
+		}
+		cur = cur[:0]
+		curBytes = len(baseBody)
+		return nil
+	}
+	for i := range res.Dirs {
+		itemBody, err := json.Marshal(res.Dirs[i])
+		if err != nil {
+			return nil, err
+		}
+		itemLen := len(itemBody) + 1
+		if len(cur) > 0 && (len(cur) >= CtrlBatchEntries || curBytes+itemLen > budget) {
+			if err := flush(false); err != nil {
+				return nil, err
+			}
+		}
+		cur = append(cur, walkItem{isDir: true, dir: res.Dirs[i]})
+		curBytes += itemLen
+	}
+	for i := range res.Files {
+		itemBody, err := json.Marshal(res.Files[i])
+		if err != nil {
+			return nil, err
+		}
+		itemLen := len(itemBody) + 1
+		if len(cur) > 0 && (len(cur) >= CtrlBatchEntries || curBytes+itemLen > budget) {
+			if err := flush(false); err != nil {
+				return nil, err
+			}
+		}
+		cur = append(cur, walkItem{file: res.Files[i]})
+		curBytes += itemLen
+	}
+	if err := flush(true); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
 
 func (e *PeerEngine) handleHostRequest(m CtrlMessage) {
 	switch m.Kind {
@@ -20,29 +213,14 @@ func (e *PeerEngine) handleHostRequest(m CtrlMessage) {
 			_ = e.sendCtrl(CtrlMessage{Kind: "list_dir_resp", ReqID: m.ReqID, Error: err.Error(), Done: true})
 			return
 		}
-		if len(res.Entries) <= CtrlBatchEntries {
-			_ = e.sendCtrl(CtrlMessage{Kind: "list_dir_resp", ReqID: m.ReqID, List: &res, Done: true})
+		frames, err := buildListDirBatches(m.ReqID, res)
+		if err != nil {
+			_ = e.sendCtrl(CtrlMessage{Kind: "list_dir_resp", ReqID: m.ReqID, Error: err.Error(), Done: true})
 			return
 		}
-		var batch []CtrlMessage
-		for i := 0; i < len(res.Entries); i += CtrlBatchEntries {
-			end := min(i+CtrlBatchEntries, len(res.Entries))
-			chunk := ListResult{
-				Path:        res.Path,
-				DisplayPath: res.DisplayPath,
-				ParentPath:  res.ParentPath,
-				Writable:    res.Writable,
-				IsVirtual:   res.IsVirtual,
-				Entries:     res.Entries[i:end],
-			}
-			batch = append(batch, CtrlMessage{
-				Kind:  "list_dir_resp",
-				ReqID: m.ReqID,
-				List:  &chunk,
-				Done:  end == len(res.Entries),
-			})
+		if err := e.sendCtrlRawBatched(frames); err != nil {
+			_ = e.sendCtrl(CtrlMessage{Kind: "list_dir_resp", ReqID: m.ReqID, Error: err.Error(), Done: true})
 		}
-		_ = e.sendCtrlBatched(batch)
 	case "mkdir":
 		entry, err := makeDir(m.ParentPath, m.Name, m.Conflict)
 		if err != nil {
@@ -72,46 +250,14 @@ func (e *PeerEngine) handleHostRequest(m CtrlMessage) {
 			_ = e.sendCtrl(CtrlMessage{Kind: "walk_dir_resp", ReqID: m.ReqID, Error: err.Error(), Done: true})
 			return
 		}
-		if len(res.Dirs)+len(res.Files) <= CtrlBatchEntries {
-			_ = e.sendCtrl(CtrlMessage{Kind: "walk_dir_resp", ReqID: m.ReqID, Walk: &res, Done: true})
+		frames, err := buildWalkDirBatches(m.ReqID, res)
+		if err != nil {
+			_ = e.sendCtrl(CtrlMessage{Kind: "walk_dir_resp", ReqID: m.ReqID, Error: err.Error(), Done: true})
 			return
 		}
-		var batch []CtrlMessage
-		dirIdx, fileIdx := 0, 0
-		for {
-			rem := CtrlBatchEntries
-			var subDirs []string
-			if dirIdx < len(res.Dirs) {
-				take := min(rem, len(res.Dirs)-dirIdx)
-				subDirs = res.Dirs[dirIdx : dirIdx+take]
-				dirIdx += take
-				rem -= take
-			}
-			var subFiles []WalkFile
-			if rem > 0 && fileIdx < len(res.Files) {
-				take := min(rem, len(res.Files)-fileIdx)
-				subFiles = res.Files[fileIdx : fileIdx+take]
-				fileIdx += take
-			}
-			done := dirIdx >= len(res.Dirs) && fileIdx >= len(res.Files)
-			chunk := WalkResult{
-				RootName:   res.RootName,
-				RootPath:   res.RootPath,
-				Dirs:       subDirs,
-				Files:      subFiles,
-				TotalBytes: res.TotalBytes,
-			}
-			batch = append(batch, CtrlMessage{
-				Kind:  "walk_dir_resp",
-				ReqID: m.ReqID,
-				Walk:  &chunk,
-				Done:  done,
-			})
-			if done {
-				break
-			}
+		if err := e.sendCtrlRawBatched(frames); err != nil {
+			_ = e.sendCtrl(CtrlMessage{Kind: "walk_dir_resp", ReqID: m.ReqID, Error: err.Error(), Done: true})
 		}
-		_ = e.sendCtrlBatched(batch)
 	case "tx_pull":
 		e.handleHostPull(m)
 	}

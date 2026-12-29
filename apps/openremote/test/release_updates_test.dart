@@ -2981,6 +2981,97 @@ void main() {
       }
     },
   );
+
+  test(
+    'MF channel isolates global yanked and min_version policies from v channel',
+    () async {
+      for (final policy in [
+        {
+          'yanked': ['v0.1.3-B', 'v0.1.4-B'],
+        },
+        {'min_version': 'v9.0.0'},
+      ]) {
+        final updates = updater(
+          MockClient(
+            (req) async => http.Response.bytes(
+              utf8.encode(
+                jsonEncode({
+                  ...policy,
+                  'releases': [release('MF0.1.4-B')],
+                }),
+              ),
+              200,
+            ),
+          ),
+          installedVersion: 'MF0.1.3-B',
+        );
+        addTearDown(updates.dispose);
+        await updates.check();
+        expect(updates.status, UpdateStatus.available);
+        expect(updates.installedYanked, isFalse);
+        expect(updates.updateRequired, isFalse);
+      }
+
+      final mfPolicy = updater(
+        MockClient(
+          (req) async => http.Response.bytes(
+            utf8.encode(
+              jsonEncode({
+                'yanked': ['MF0.1.3-B'],
+                'min_version': 'MF0.1.5-B',
+                'releases': [release('MF0.1.5-B')],
+              }),
+            ),
+            200,
+          ),
+        ),
+        installedVersion: 'MF0.1.3-B',
+      );
+      addTearDown(mfPolicy.dispose);
+      await mfPolicy.check();
+      expect(mfPolicy.installedYanked, isTrue);
+      expect(mfPolicy.updateRequired, isTrue);
+      expect(mfPolicy.status, UpdateStatus.available);
+    },
+  );
+
+  test('concurrent download calls share a single in-flight operation', () async {
+    final root = await Directory.systemTemp.createTemp('concurrent-download-');
+    addTearDown(() => root.delete(recursive: true));
+    final installer = _TestInstaller(TargetPlatform.macOS, root);
+    var checks = 0;
+    var payloads = 0;
+    final updates = updater(
+      MockClient((request) async {
+        if (request.url.path.endsWith('update-feed.json')) {
+          return http.Response.bytes(
+            utf8.encode(jsonEncode([release('v0.1.2')])),
+            200,
+          );
+        }
+        if (request.url.path.endsWith('SHA256SUMS.txt')) {
+          checks++;
+          if (checks == 2) {
+            await Future<void>.delayed(const Duration(milliseconds: 150));
+            return http.Response('', 503);
+          }
+          final d = sha256.convert(utf8.encode('new package'));
+          return http.Response('$d  open-remote-macos-arm64.zip', 200);
+        }
+        payloads++;
+        return http.Response('new package', 200);
+      }),
+      installer: installer,
+    );
+    addTearDown(updates.dispose);
+    await updates.check();
+    await Future.wait([updates.download(), updates.download()]);
+    expect(checks, 1);
+    expect(payloads, 1);
+    expect(installer.preparations, 1);
+    expect(updates.transfer, UpdateTransfer.ready);
+    expect(updates.transferError, isNull);
+  });
 }
 
 String _nativePath(String path) => path.replaceAll('/', Platform.pathSeparator);

@@ -6,6 +6,7 @@
 package signal
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -83,16 +84,33 @@ func compareAppVersion(a, b string) int {
 	if a == b {
 		return 0
 	}
-	if !validAppVersion(a) {
+	left, okA := parseAppVersion(a)
+	right, okB := parseAppVersion(b)
+	if !okA && !okB {
+		return strings.Compare(a, b)
+	}
+	if !okA {
 		return -1
 	}
-	if !validAppVersion(b) {
+	if !okB {
 		return 1
 	}
-	if versionBelow(a, b) {
+	if left.mf != right.mf {
+		if left.mf {
+			return 1
+		}
 		return -1
 	}
-	return 1
+	if left.major != right.major {
+		return cmp.Compare(left.major, right.major)
+	}
+	if left.minor != right.minor {
+		return cmp.Compare(left.minor, right.minor)
+	}
+	if left.patch != right.patch {
+		return cmp.Compare(left.patch, right.patch)
+	}
+	return comparePrerelease(left.prerelease, right.prerelease)
 }
 
 // liveDeviceSoftwareLocked reads a live device's reported version under b.mu.

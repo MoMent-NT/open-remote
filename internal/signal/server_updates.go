@@ -28,6 +28,7 @@ const (
 type ServerUpdateConfig struct {
 	Enabled       bool
 	FeedURLs      []string
+	PlainFeedURLs []string
 	FeedKey       string
 	HTTPClient    *http.Client
 	CheckInterval time.Duration
@@ -58,6 +59,7 @@ type serverUpdateChecker struct {
 	checking    bool
 	waiters     []chan ServerUpdateStatus
 	lastSerial  int
+	sawSigned   bool
 	lastChecked time.Time
 	lastSuccess bool
 	status      ServerUpdateStatus
@@ -162,6 +164,15 @@ func (c *serverUpdateChecker) isStaleLocked(now time.Time) bool {
 
 func (c *serverUpdateChecker) runFetch(ctx context.Context) {
 	feed, err := appupdate.FetchSignedFeed(ctx, c.cfg.HTTPClient, c.cfg.FeedURLs, c.cfg.FeedKey, c.cfg.Grace)
+	signed := err == nil && feed != nil
+	if !signed {
+		c.mu.Lock()
+		allowPlain := !c.sawSigned && (len(c.cfg.PlainFeedURLs) > 0 || (len(c.cfg.FeedURLs) == 0 && c.cfg.FeedKey == ""))
+		c.mu.Unlock()
+		if allowPlain {
+			feed, err = appupdate.FetchPlainFeed(ctx, c.cfg.HTTPClient, c.cfg.PlainFeedURLs, c.cfg.Grace)
+		}
+	}
 	checkedAt := c.now()
 
 	c.mu.Lock()
@@ -178,7 +189,7 @@ func (c *serverUpdateChecker) runFetch(ctx context.Context) {
 
 	c.checked = true
 	c.lastChecked = checkedAt
-	if err != nil || feed == nil || feed.Serial < c.lastSerial {
+	if err != nil || feed == nil || (signed && feed.Serial < c.lastSerial) {
 		c.lastSuccess = false
 		if !c.status.UpdateAvailable {
 			c.status = ServerUpdateStatus{
@@ -193,23 +204,65 @@ func (c *serverUpdateChecker) runFetch(ctx context.Context) {
 		return
 	}
 
-	c.lastSerial = feed.Serial
+	if signed {
+		c.lastSerial = feed.Serial
+		c.sawSigned = true
+	}
 	c.lastSuccess = true
 	c.status = evaluateServerFeed(feed, c.currentVersion, checkedAt)
 }
 
-func evaluateServerFeed(feed *appupdate.SignedFeed, currentVersion string, checkedAt time.Time) ServerUpdateStatus {
+func parseServerFeedTag(tag string) (ver string, mf bool, ok bool) {
+	if strings.HasPrefix(tag, "MF") {
+		return tag, true, validAppVersion(tag)
+	}
+	if strings.HasPrefix(tag, "v") {
+		stripped := strings.TrimPrefix(tag, "v")
+		if strings.HasPrefix(stripped, "MF") {
+			return "", false, false
+		}
+		return stripped, false, validAppVersion(stripped)
+	}
+	return "", false, false
+}
+
+func parseServerPolicyVersion(raw string) (ver string, mf bool, ok bool) {
+	trimmed := strings.TrimSpace(raw)
+	if strings.HasPrefix(trimmed, "MF") {
+		return trimmed, true, validAppVersion(trimmed)
+	}
+	stripped := strings.TrimPrefix(trimmed, "v")
+	if strings.HasPrefix(stripped, "MF") {
+		return "", false, false
+	}
+	return stripped, false, validAppVersion(stripped)
+}
+
+func isMFPreviewTag(tag string) bool {
+	parsed, ok := parseAppVersion(tag)
+	if !ok || !parsed.mf || parsed.prerelease == "" {
+		return false
+	}
+	for _, part := range strings.Split(parsed.prerelease, ".") {
+		if strings.EqualFold(part, "preview") {
+			return true
+		}
+	}
+	return false
+}
+
+func selectNewestServerRelease(feed *appupdate.SignedFeed, wantMF bool) (*appupdate.FeedRelease, string) {
 	withdrawn := make(map[string]bool)
 	for _, raw := range feed.Yanked {
-		v := strings.TrimPrefix(strings.TrimSpace(raw), "v")
-		if validAppVersion(v) {
+		v, mf, ok := parseServerPolicyVersion(raw)
+		if ok && mf == wantMF {
 			withdrawn[v] = true
 		}
 	}
 	for _, rel := range feed.Releases {
-		if rel.Yanked && !rel.Draft && strings.HasPrefix(rel.TagName, "v") {
-			v := strings.TrimPrefix(rel.TagName, "v")
-			if validAppVersion(v) {
+		if rel.Yanked && !rel.Draft {
+			v, mf, ok := parseServerFeedTag(rel.TagName)
+			if ok && mf == wantMF {
 				withdrawn[v] = true
 			}
 		}
@@ -219,16 +272,31 @@ func evaluateServerFeed(feed *appupdate.SignedFeed, currentVersion string, check
 	var newestVer string
 	for i := range feed.Releases {
 		rel := &feed.Releases[i]
-		if rel.Draft || rel.Prerelease || rel.Yanked || !strings.HasPrefix(rel.TagName, "v") {
+		if rel.Draft || rel.Prerelease || rel.Yanked {
 			continue
 		}
-		ver := strings.TrimPrefix(rel.TagName, "v")
-		if !validAppVersion(ver) || withdrawn[ver] || !hasServerAsset(rel.Assets) {
+		ver, mf, ok := parseServerFeedTag(rel.TagName)
+		if !ok || mf != wantMF || (mf && isMFPreviewTag(rel.TagName)) || withdrawn[ver] || !hasServerAsset(rel.Assets) {
 			continue
 		}
-		if newest == nil || compareAppVersion(ver, newestVer) > 0 {
+		if newest == nil || versionBelow(newestVer, ver) {
 			newest = rel
 			newestVer = ver
+		}
+	}
+	return newest, newestVer
+}
+
+func evaluateServerFeed(feed *appupdate.SignedFeed, currentVersion string, checkedAt time.Time) ServerUpdateStatus {
+	curParsed, curValid := parseAppVersion(currentVersion)
+	var newest *appupdate.FeedRelease
+	var newestVer string
+	if curValid {
+		newest, newestVer = selectNewestServerRelease(feed, curParsed.mf)
+	} else {
+		newest, newestVer = selectNewestServerRelease(feed, false)
+		if newest == nil {
+			newest, newestVer = selectNewestServerRelease(feed, true)
 		}
 	}
 
@@ -238,7 +306,7 @@ func evaluateServerFeed(feed *appupdate.SignedFeed, currentVersion string, check
 		CheckedAt:      checkedAt.Unix(),
 	}
 	if newest == nil {
-		if validAppVersion(currentVersion) {
+		if curValid {
 			status.Status = "current"
 		} else {
 			status.Status = "unknown_version"
@@ -259,11 +327,11 @@ func evaluateServerFeed(feed *appupdate.SignedFeed, currentVersion string, check
 	}
 	status.Notes = notes
 
-	if !validAppVersion(currentVersion) {
+	if !curValid {
 		status.Status = "unknown_version"
 		return status
 	}
-	if compareAppVersion(newestVer, currentVersion) > 0 {
+	if versionBelow(currentVersion, newestVer) {
 		status.Status = "available"
 		status.UpdateAvailable = true
 	} else {

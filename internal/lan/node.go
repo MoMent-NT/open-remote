@@ -109,11 +109,13 @@ type command struct {
 	BlindOrigin      string            `json:"blindOrigin"`
 	BlindRooms       map[string]string `json:"blindRooms"`
 	SharePermissions *SharePermissions `json:"sharePermissions,omitempty"`
+	AckUnpair        bool              `json:"ackUnpair,omitempty"`
 }
 type event map[string]any
 type identity struct {
 	Device
 	token string
+	gen   uint64
 }
 type revokedPeer struct {
 	RevokedPeer
@@ -132,12 +134,15 @@ type node struct {
 	mu         sync.Mutex
 	address    map[string]string
 	seenAt     map[string]time.Time
-	peers      map[string]identity
-	revoked    map[string]*revokedPeer
-	visible    bool
-	refused    map[string]time.Time // by address, since a key is free to change
-	active     map[net.Conn]string
-	pending    map[string]chan bool
+	peers       map[string]identity
+	peerGen     uint64
+	revoked     map[string]*revokedPeer
+	visible     bool
+	ackUnpair   bool
+	refused     map[string]time.Time // by address, since a key is free to change
+	active      map[net.Conn]string
+	pending     map[string]chan bool
+	pendingPeer map[string]string
 	pairSlot   chan struct{}
 	lastPrompt time.Time
 	usage      string
@@ -169,13 +174,14 @@ func newNode(ctx context.Context, cmd command, send func(event)) (*node, error) 
 		return nil, errDenied
 	}
 	n := &node{
-		self: cmd.Device, ctx: ctx, visible: cmd.Visible, hostToken: token(), send: send,
-		address:  make(map[string]string),
-		seenAt:   make(map[string]time.Time),
-		peers:    make(map[string]identity),
-		revoked:  make(map[string]*revokedPeer),
-		active:   make(map[net.Conn]string),
-		pending:  make(map[string]chan bool),
+		self: cmd.Device, ctx: ctx, visible: cmd.Visible, ackUnpair: cmd.AckUnpair, hostToken: token(), send: send,
+		address:     make(map[string]string),
+		seenAt:      make(map[string]time.Time),
+		peers:       make(map[string]identity),
+		revoked:     make(map[string]*revokedPeer),
+		active:      make(map[net.Conn]string),
+		pending:     make(map[string]chan bool),
+		pendingPeer: make(map[string]string),
 		pairSlot: make(chan struct{}, 1),
 		refused:  make(map[string]time.Time),
 		allowed:  onLink,
@@ -225,7 +231,7 @@ func newNode(ctx context.Context, cmd command, send func(event)) (*node, error) 
 	}
 	for _, d := range cmd.Peers {
 		if d.valid() && d.ID != n.self.ID && validKey.MatchString(d.Pin) {
-			n.peers[d.ID] = identity{d, token()}
+			n.peers[d.ID] = identity{Device: d, token: token(), gen: n.nextPeerGenLocked()}
 			if room := cmd.BlindRooms[d.ID]; validKey.MatchString(room) {
 				n.blind.links[d.ID] = &blindLink{room: room}
 			}
@@ -279,6 +285,11 @@ func listenLAN(pin string) (net.Listener, error) {
 	}
 	return net.Listen("tcp4", "0.0.0.0:0")
 }
+func (n *node) nextPeerGenLocked() uint64 {
+	n.peerGen++
+	return n.peerGen
+}
+
 func (n *node) peer(id string) (identity, bool) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -344,7 +355,10 @@ func (n *node) clearPeerLocked(id string, keep *wire) (peer identity, ok bool, a
 			c.Close()
 		}
 	}
-	for _, ch := range n.pending {
+	for cid, ch := range n.pending {
+		if n.pendingPeer[cid] != id {
+			continue
+		}
 		select {
 		case ch <- false:
 		default:
@@ -356,8 +370,10 @@ func (n *node) clearPeerLocked(id string, keep *wire) (peer identity, ok bool, a
 func (n *node) forget(id string, addresses ...string) {
 	n.mu.Lock()
 	var presence *wire
+	var unpairAck chan struct{}
 	if l := n.blind.links[id]; l != nil {
 		presence = l.presence
+		unpairAck = l.unpairAck
 	}
 	p, ok, addr, link, room := n.clearPeerLocked(id, presence)
 	var r *revokedPeer
@@ -390,14 +406,18 @@ func (n *node) forget(id string, addresses ...string) {
 	n.mu.Unlock()
 	n.emit(event{"kind": "forgot", "id": id})
 	if ok {
-		go n.notifyUnpair(r, presence, link, addrs)
+		go n.notifyUnpair(r, presence, link, unpairAck, addrs)
 	}
 }
 
-func (n *node) forgetRemote(id, pin, room string, keep *wire) (bool, *blindLink) {
+func (n *node) forgetRemote(id, pin, room string, expectedGen uint64, waitAck bool, keep *wire) (bool, *blindLink) {
 	n.mu.Lock()
 	p, ok := n.peers[id]
 	if !ok || p.Pin != pin {
+		n.mu.Unlock()
+		return false, nil
+	}
+	if expectedGen != 0 && p.gen != expectedGen {
 		n.mu.Unlock()
 		return false, nil
 	}
@@ -412,9 +432,33 @@ func (n *node) forgetRemote(id, pin, room string, keep *wire) (bool, *blindLink)
 		r.cancel()
 		delete(n.revoked, id)
 	}
+	if !waitAck || !n.ackUnpair {
+		n.mu.Unlock()
+		n.emit(event{"kind": "unpaired", "id": id, "token": p.token})
+		return true, link
+	}
+	ref := token()
+	ch := make(chan json.RawMessage, 1)
+	n.replies[ref] = ch
 	n.mu.Unlock()
-	n.emit(event{"kind": "unpaired", "id": id, "token": p.token})
-	return true, link
+	defer func() {
+		n.mu.Lock()
+		delete(n.replies, ref)
+		n.mu.Unlock()
+	}()
+	n.emit(event{"kind": "unpaired", "id": id, "token": p.token, "ref": ref})
+	timer := time.NewTimer(2500 * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case data := <-ch:
+		var persisted bool
+		ok := json.Unmarshal(data, &persisted) == nil && persisted
+		return ok, link
+	case <-n.ctx.Done():
+		return false, link
+	case <-timer.C:
+		return false, link
+	}
 }
 
 func (n *node) isRevoked(id, pin string) bool {
@@ -449,20 +493,20 @@ func (n *node) markRevokedDelivered(id, pin string) {
 	n.emit(event{"kind": "revoked-done", "id": r.ID, "pin": r.Pin})
 }
 
-func (n *node) notifyUnpair(r *revokedPeer, presence *wire, link *blindLink, addrs []string) {
+func (n *node) notifyUnpair(r *revokedPeer, presence *wire, link *blindLink, unpairAck chan struct{}, addrs []string) {
 	delivered := false
 	if presence != nil && link != nil {
-		if presence.write(hello{Kind: "unpair", Device: n.self, Target: r.ID, Room: r.Room}) == nil {
+		if presence.write(hello{Kind: "unpair", Device: n.self, Target: r.ID, Room: r.Room}) == nil && unpairAck != nil {
 			timer := time.NewTimer(4 * time.Second)
 			select {
-			case <-link.unpairAck:
+			case <-unpairAck:
 				delivered = true
 			case <-r.ctx.Done():
 			case <-timer.C:
 			}
 			timer.Stop()
 		}
-		link.stop()
+		n.stopLink(link)
 		presence.Close()
 	}
 	if !delivered && r.ctx.Err() == nil {
@@ -678,13 +722,11 @@ func (n *node) serve(c net.Conn) error {
 			if !trusted || h.Target != n.self.ID || !n.track(w, p.ID) {
 				return errDenied
 			}
-			_, link := n.forgetRemote(p.ID, w.pin, h.Room, w)
-			if w.write(hello{Kind: "unpaired"}) == nil {
+			acked, link := n.forgetRemote(p.ID, w.pin, h.Room, 0, true, w)
+			if acked && w.write(hello{Kind: "unpaired"}) == nil {
 				w.waitClose(time.Second)
 			}
-			if link != nil {
-				link.stop()
-			}
+			n.stopLink(link)
 			return nil
 		case "probe", "pair":
 			if h.Kind == "pair" && (!n.open() || h.Target != n.self.ID || paired && !trusted) {
@@ -758,13 +800,17 @@ func (n *node) discover(cmd command) error {
 			self.ID = token()[4:36]
 		}
 		greeting := hello{Kind: cmd.Kind, Device: self, Target: cmd.Device.ID}
+		var probedGen uint64
+		var probedRoom string
 		if paired && cmd.Kind == "probe" {
 			n.mu.Lock()
 			for id, peer := range n.peers {
 				if peer.Pin == w.pin {
 					greeting.Target, greeting.Trusted = id, true
+					probedGen = peer.gen
 					if link := n.blind.links[id]; link != nil {
 						greeting.Room = link.room
+						probedRoom = link.room
 					}
 					break
 				}
@@ -787,7 +833,7 @@ func (n *node) discover(cmd command) error {
 		if cmd.Kind == "probe" && h.Kind == "unpaired" {
 			if greeting.Trusted && greeting.Target != "" {
 				if p, known := n.peer(greeting.Target); known && p.Pin == w.pin {
-					n.forgetRemote(p.ID, w.pin, "", nil)
+					n.forgetRemote(p.ID, w.pin, probedRoom, probedGen, false, nil)
 					return nil
 				}
 			}
@@ -819,7 +865,10 @@ func (n *node) discover(cmd command) error {
 			}
 			address = n.remember(h.Device.ID, cmd.Address)
 		} else if known && greeting.Trusted && greeting.Target == h.Device.ID {
-			n.forgetRemote(h.Device.ID, w.pin, "", nil)
+			if p.gen != probedGen {
+				return nil
+			}
+			n.forgetRemote(h.Device.ID, w.pin, probedRoom, probedGen, false, nil)
 		}
 		usage := ""
 		if known && h.Trusted && (h.Usage == "lan" || h.Usage == "account") {
@@ -884,9 +933,16 @@ func (n *node) confirm(w *wire, self, d Device, incoming, masked bool) error {
 	decision := make(chan bool, 1)
 	n.mu.Lock()
 	n.pending[id] = decision
+	n.pendingPeer[id] = d.ID
 	n.active[w.Conn] = d.ID
 	n.mu.Unlock()
-	defer func() { n.mu.Lock(); delete(n.pending, id); n.mu.Unlock(); n.emit(event{"kind": "dismiss", "id": id}) }()
+	defer func() {
+		n.mu.Lock()
+		delete(n.pending, id)
+		delete(n.pendingPeer, id)
+		n.mu.Unlock()
+		n.emit(event{"kind": "dismiss", "id": id})
+	}()
 	w.SetDeadline(time.Now().Add(65 * time.Second))
 	prompt := event{"kind": "confirm", "id": id, "device": d, "code": code, "incoming": incoming}
 	if w.temporary {
@@ -972,7 +1028,7 @@ func (n *node) confirm(w *wire, self, d Device, incoming, masked bool) error {
 		n.mu.Unlock()
 		return errDenied
 	}
-	p := identity{d, token()}
+	p := identity{Device: d, token: token(), gen: n.nextPeerGenLocked()}
 	if w.temporary {
 		return n.startShareLocked(w, p, room, incoming, perms)
 	}
