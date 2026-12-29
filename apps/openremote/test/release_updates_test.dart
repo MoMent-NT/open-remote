@@ -2302,10 +2302,6 @@ void main() {
     final bytes = await File('../../.github/update-feed.json').readAsBytes();
     final raw = jsonDecode(utf8.decode(bytes));
     expect(raw is List || raw is Map, isTrue);
-    final yankedTags = <String>{
-      if (raw is Map && raw['yanked'] is List)
-        ...(raw['yanked'] as List).whereType<String>(),
-    };
     final rawList = raw is List ? raw : (raw as Map)['releases'];
     expect(rawList, isA<List>());
     final entries = (rawList as List).cast<Map>();
@@ -2316,6 +2312,19 @@ void main() {
     );
     Version parseTag(String tag) =>
         Version.parse(tag.replaceFirst(RegExp(r'^(?:MF|v)'), ''));
+    Version? parsePolicyVersion(Object? value) {
+      if (value is! String) return null;
+      final trimmed = value.trim();
+      final normalized =
+          (trimmed.startsWith('v') || trimmed.startsWith('MF'))
+          ? trimmed
+          : 'v$trimmed';
+      return tagPattern.hasMatch(normalized) ? parseTag(normalized) : null;
+    }
+    final yankedVersions = <Version>{
+      if (raw is Map && raw['yanked'] is List)
+        ...(raw['yanked'] as List).map(parsePolicyVersion).whereType<Version>(),
+    };
     bool isTagPreview(String tag) {
       final v = parseTag(tag);
       return tag.startsWith('MF')
@@ -2324,20 +2333,29 @@ void main() {
     }
     bool isPreviewEntry(Map e) =>
         e['prerelease'] == true || isTagPreview(e['tag_name'] as String);
+    bool supportsPlatform(Map e, TargetPlatform platform) {
+      if (e['external_only'] == true) return true;
+      final assetName = switch (platform) {
+        TargetPlatform.macOS => 'open-remote-macos-arm64.zip',
+        TargetPlatform.windows => 'open-remote-windows-x64.zip',
+        TargetPlatform.android => 'open-remote-android.apk',
+        _ => null,
+      };
+      if (assetName == null) return false;
+      final assets = e['assets'];
+      return assets is List &&
+          assets.whereType<Map>().any((a) => a['name'] == assetName);
+    }
 
-    // Group strictly by channel (MF vs v) and exclude drafts, yanked entries,
-    // and entries lacking either external_only or a matching asset list.
+    // Group strictly by channel (MF vs v) and exclude drafts and yanked entries.
     final byChannel = <String, List<Map>>{'MF': [], 'v': []};
     for (final e in entries) {
+      if (e['draft'] == true || e['yanked'] == true) continue;
       final rawTag = e['tag_name'];
-      if (e['draft'] == true ||
-          e['yanked'] == true ||
-          (rawTag is String && yankedTags.contains(rawTag))) {
-        continue;
-      }
       expect(rawTag, isA<String>());
       final tag = rawTag as String;
       expect(tagPattern.hasMatch(tag), isTrue, reason: 'invalid tag: $tag');
+      if (yankedVersions.contains(parseTag(tag))) continue;
       expect(e['prerelease'], isA<bool>());
       expect(e['draft'] == null || e['draft'] is bool, isTrue);
       expect(e['external_only'] == null || e['external_only'] is bool, isTrue);
@@ -2348,19 +2366,37 @@ void main() {
           reason: '$tag is a preview/prerelease tag so prerelease must be true',
         );
       }
-      final isExternal = e['external_only'] == true;
-      final assets = e['assets'];
-      final hasMacAsset = assets is List &&
-          assets.whereType<Map>().any((a) => a['name'] == 'open-remote-macos-arm64.zip');
-      if (!isExternal && !hasMacAsset) continue;
       final channel = tag.startsWith('MF') ? 'MF' : 'v';
       byChannel[channel]!.add(e);
     }
 
-    // Verify channel invariants for MF (and v if present) without mixing channels.
+    // Verify channel invariants for MF (and v if present) without mixing channels,
+    // matching a supported platform asset so removing external_only never makes
+    // this test silently skip all updater checks.
+    const candidatePlatforms = [
+      TargetPlatform.macOS,
+      TargetPlatform.windows,
+      TargetPlatform.android,
+    ];
+    final checkedChannels = <String>[];
     for (final entry in byChannel.entries) {
-      final channelEntries = entry.value;
-      if (channelEntries.isEmpty) continue;
+      final allChannelEntries = entry.value;
+      if (allChannelEntries.isEmpty) continue;
+      TargetPlatform? chosenPlatform;
+      List<Map> channelEntries = const [];
+      for (final platform in candidatePlatforms) {
+        final supported = [
+          for (final e in allChannelEntries)
+            if (supportsPlatform(e, platform)) e,
+        ];
+        if (supported.any((e) => !isPreviewEntry(e))) {
+          chosenPlatform = platform;
+          channelEntries = supported;
+          break;
+        }
+      }
+      if (chosenPlatform == null) continue;
+      checkedChannels.add(entry.key);
       final stables = [
         for (final e in channelEntries)
           if (!isPreviewEntry(e)) e,
@@ -2375,12 +2411,12 @@ void main() {
           (a, b) => parseTag(a['tag_name'] as String)
               .compareTo(parseTag(b['tag_name'] as String)),
         );
-      if (stables.isEmpty) continue;
       final oldestStableTag = stables.first['tag_name'] as String;
       final newestStableTag = stables.last['tag_name'] as String;
 
       final atNewestStable = updater(
         MockClient((_) async => http.Response.bytes(bytes, 200)),
+        platform: chosenPlatform,
         installedVersion: newestStableTag,
         previews: false,
       );
@@ -2392,6 +2428,7 @@ void main() {
       if (oldestStableTag != newestStableTag) {
         final fromOldestStable = updater(
           MockClient((_) async => http.Response.bytes(bytes, 200)),
+          platform: chosenPlatform,
           installedVersion: oldestStableTag,
           previews: false,
         );
@@ -2406,6 +2443,7 @@ void main() {
         if (parseTag(newestPreviewTag) > parseTag(newestStableTag)) {
           final onPreview = updater(
             MockClient((_) async => http.Response.bytes(bytes, 200)),
+            platform: chosenPlatform,
             installedVersion: newestStableTag,
             previews: true,
           );
@@ -2416,6 +2454,11 @@ void main() {
         }
       }
     }
+    expect(
+      checkedChannels,
+      isNotEmpty,
+      reason: 'at least one channel in .github/update-feed.json must be verified',
+    );
   });
 
   test('#17 独立测试清单验证连续预览版与后续稳定版排序及渠道隔离', () async {

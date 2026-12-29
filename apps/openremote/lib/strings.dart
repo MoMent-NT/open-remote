@@ -467,6 +467,10 @@ class S {
     '将移除「$name」在本机的冲突配对记录，重启后不再提示该设备。其他设备和账号中的设备不受影响；若之后仍需连接，请重新配对。',
     'Remove the conflicting local pairing record for $name? It will no longer prompt after restart. Other devices and account devices are unaffected; pair again if you want to connect later.',
   );
+  String get lanConflictBarrierSaveFailed => _t(
+    '本机配对记录保存失败，原冲突记录已保留。请重试。',
+    'Saving locally failed; the conflicting record was preserved. Please retry.',
+  );
   String get lanConflictCleanupSaveFailed => _t(
     '本机配对记录已移除，但清理旧撤销记录失败。可点击重试，或关闭后在下次启动时自动清理。',
     'Local pairing record was removed, but clearing the legacy revocation record failed. Retry now, or it will be cleaned up automatically on next restart.',

@@ -608,6 +608,111 @@ void main() {
     );
   });
 
+  testWidgets('#16 冲突弹窗打开或二次确认期间设备完成重新配对时自动更新且不误删活跃配对', (tester) async {
+    final peerA = LanPeer('a' * 32, 'LegacyHostA', 'windows', '1' * 64)
+      ..alias = '办公室电脑';
+    final peerB = LanPeer('b' * 32, 'LegacyHostB', 'windows', '2' * 64);
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final (bridge, state, _) = await createState(tester, initialPrefs: {
+      'lan.pairs.v1': [jsonEncode(peerA.saved), jsonEncode(peerB.saved)],
+      'lan.revoked.v1': [
+        jsonEncode({...peerA.identity, 'at': now}),
+        jsonEncode({...peerB.identity, 'at': now}),
+      ],
+    });
+    addTearDown(state.dispose);
+    installLanDialogs(state);
+    await tester.pumpWidget(wrap(state, const Locale('zh'), const SizedBox.shrink()));
+    await tester.pumpAndSettle();
+
+    final cardA = find.byKey(ValueKey('conflict-peer-${peerA.id}'));
+    final cardB = find.byKey(ValueKey('conflict-peer-${peerB.id}'));
+    expect(cardA, findsOneWidget);
+    expect(cardB, findsOneWidget);
+    expect(find.descendant(of: cardA, matching: find.text('办公室电脑')), findsOneWidget);
+
+    // 1. Open remove confirmation for peerA, then peerA completes pairing while confirm is open.
+    await tester.tap(find.descendant(of: cardA, matching: find.text('移除记录')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('办公室电脑'), findsWidgets);
+
+    state.lan.receive({
+      'kind': 'paired',
+      'device': peerA.identity,
+      'token': 'fresh-token-a',
+    });
+    await tester.pumpAndSettle();
+
+    // User confirms the stale confirmation dialog -> MUST NOT unpair newly paired peerA.
+    await tester.tap(find.widgetWithText(ORButton, '移除记录').last);
+    await tester.pumpAndSettle();
+    expect(state.lan.paired.containsKey(peerA.id), isTrue);
+    expect(state.lan.paired[peerA.id]?.token, 'fresh-token-a');
+    expect(state.lan.conflictedPairs.containsKey(peerA.id), isFalse);
+    expect(bridge.commands.any((c) => c['kind'] == 'forget'), isFalse);
+    expect(cardA, findsNothing);
+    expect(cardB, findsOneWidget);
+
+    // 2. peerB completes pairing externally while dialog is open -> dialog auto-closes cleanly.
+    state.lan.receive({
+      'kind': 'paired',
+      'device': peerB.identity,
+      'token': 'fresh-token-b',
+    });
+    await tester.pumpAndSettle();
+    expect(state.lan.paired.containsKey(peerB.id), isTrue);
+    expect(cardB, findsNothing);
+    expect(find.text('检测到无法确认先后的旧配对与撤销记录，已暂停自动信任。如需继续使用请重新配对。'), findsNothing);
+  });
+
+  testWidgets('#16 跨网邀请进行中阻止冲突重配，取消探测后不残留重配状态', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    final peer = LanPeer('c' * 32, 'LegacyInviteGuard', 'windows', '3' * 64)
+      ..remember('192.168.1.60:12345');
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final (bridge, state, _) = await createState(tester, initialPrefs: {
+      'lan.pairs.v1': [jsonEncode(peer.saved)],
+      'lan.revoked.v1': [jsonEncode({...peer.identity, 'at': now})],
+    });
+    addTearDown(state.dispose);
+    installLanDialogs(state);
+    await tester.pumpWidget(wrap(state, const Locale('zh'), const SizedBox.shrink()));
+    await tester.pumpAndSettle();
+
+    final card = find.byKey(ValueKey('conflict-peer-${peer.id}'));
+    expect(card, findsOneWidget);
+
+    // 1. Active temporary invite blocks pair-again without closing the conflict dialog.
+    expect(state.lan.showBlindInvite(true, temporary: true), isTrue);
+    await tester.pump();
+    await tester.tap(find.descendant(of: card, matching: find.text('重新配对')));
+    await tester.pump();
+    expect(card, findsOneWidget);
+    expect(find.textContaining('当前有进行中的跨网邀请'), findsOneWidget);
+    expect(
+      bridge.commands.any((c) => c['kind'] == 'probe' || c['kind'] == 'pair'),
+      isFalse,
+    );
+    await tester.pump(const Duration(seconds: 4));
+
+    // 2. Cancel invite -> pair-again now starts probe and closes dialog.
+    expect(state.lan.showBlindInvite(false), isTrue);
+    await tester.pump();
+    await tester.tap(find.descendant(of: card, matching: find.text('重新配对')));
+    await tester.pumpAndSettle();
+    expect(card, findsNothing);
+    expect(state.lan.connecting, contains('192.168.1.60:12345'));
+
+    // 3. Cancel the address probe manually -> later unrelated pairing failure MUST NOT reopen conflict dialog.
+    state.lan.cancelAddress();
+    await tester.pump();
+    state.lan.receive({'kind': 'failed', 'reason': 'offline'});
+    await tester.pumpAndSettle();
+    expect(find.byKey(ValueKey('conflict-peer-${peer.id}')), findsNothing);
+    await tester.pump(const Duration(seconds: 4));
+  });
+
   for (final locale in [const Locale('zh'), const Locale('en')]) {
     testWidgets(
       'P0 #7 temporary assist confirmation dialog accurately lists scope (${locale.languageCode})',
