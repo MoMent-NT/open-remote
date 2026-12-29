@@ -2281,9 +2281,11 @@ class _PairConflictDialogState extends State<_PairConflictDialog> {
       if (!mounted) return;
       setState(() => _failedPeers.remove(peer.id));
     } finally {
-      if (mounted) setState(() => _busyId = null);
+      if (mounted) {
+        setState(() => _busyId = null);
+        _closeIfEmpty();
+      }
     }
-    _closeIfEmpty();
   }
 
   @override
