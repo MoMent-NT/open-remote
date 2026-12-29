@@ -172,7 +172,7 @@ Available features depend on both platforms and hardware. See [Platform support]
 Current release: **`MF0.1.4-B`**. Download packages from [GitHub Releases](https://github.com/MoMent-NT/open-remote/releases/latest):
 
 - **Windows x64 portable**: `open-remote-windows-x64.zip` (extract and run `OpenRemote.exe`)
-- **Android arm64-v8a**: `open-remote-android.apk` (currently debug-signed)
+- **Android arm64-v8a**: `open-remote-android.apk` (release build, V2/V3 signed)
 - **Checksums**: `SHA256SUMS.txt`
 
 Complete Corresponding Source for the release is available under the [`MF0.1.4-B`](https://github.com/MoMent-NT/open-remote/releases/tag/MF0.1.4-B) tag on GitHub Releases. In-app update checks read `.github/update-feed.json`, automatically falling back concurrently to `openremote.m2nt.xyz/update-feed.json` (60s cache), jsDelivr mirrors (`fastly` / `gcore` / `testingcf` / `cdn`), and `releases.atom` when direct GitHub access is blocked, always picking the newest reachable feed version. Starting from `MF0.1.3-B`, Windows and Android builds support in-app download, SHA-256 verification, and installation with a fallback button to open GitHub Releases if downloading fails.
