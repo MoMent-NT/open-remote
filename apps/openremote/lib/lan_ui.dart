@@ -77,6 +77,32 @@ Future<bool> confirmAccountExit(BuildContext context, AppState g) async {
 
 void installLanDialogs(AppState state) {
   final lan = state.lan;
+  var conflictPromptScheduled = false;
+  var conflictDialogOpen = false;
+  String? repairingConflictId;
+  void showConflicts() {
+    if (conflictPromptScheduled || conflictDialogOpen) return;
+    conflictPromptScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      conflictPromptScheduled = false;
+      final context = rootNavigatorKey.currentContext;
+      if (context == null || lan.conflictedPairs.isEmpty || conflictDialogOpen) {
+        return;
+      }
+      conflictDialogOpen = true;
+      repairingConflictId = null;
+      unawaited(
+        showOUDialog<void>(
+          context,
+          builder: (_) => _PairConflictDialog(
+            state: state,
+            onPairStarted: (id) => repairingConflictId = id,
+          ),
+        ).whenComplete(() => conflictDialogOpen = false),
+      );
+    });
+    WidgetsBinding.instance.scheduleFrame();
+  }
   lan.pairingFailed = ([reason]) {
     final context = rootNavigatorKey.currentState?.overlay?.context;
     if (context != null) {
@@ -86,22 +112,13 @@ void installLanDialogs(AppState state) {
         lan.identityUnavailable ? s.lanKeyUnavailable : s.lanFailureFor(reason),
       );
     }
+    final failedConflictId = repairingConflictId;
+    repairingConflictId = null;
+    if (failedConflictId != null &&
+        lan.conflictedPairs.containsKey(failedConflictId)) {
+      showConflicts();
+    }
   };
-  var conflictPromptScheduled = false;
-  void showConflicts() {
-    if (conflictPromptScheduled) return;
-    conflictPromptScheduled = true;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      conflictPromptScheduled = false;
-      final context = rootNavigatorKey.currentContext;
-      if (context == null || lan.conflictedPairs.isEmpty) return;
-      unawaited(showOUDialog<void>(
-        context,
-        builder: (_) => _PairConflictDialog(state: state),
-      ));
-    });
-    WidgetsBinding.instance.scheduleFrame();
-  }
   lan.pairConflictsDetected = (_) => showConflicts();
   if (lan.conflictedPairs.isNotEmpty) showConflicts();
   lan.shared = (peer, token) {
@@ -2035,8 +2052,9 @@ Widget? lanDeviceAction(
 enum _ConflictFailureKind { localSave, cleanupSave }
 
 class _PairConflictDialog extends StatefulWidget {
-  const _PairConflictDialog({required this.state});
+  const _PairConflictDialog({required this.state, this.onPairStarted});
   final AppState state;
+  final void Function(String peerId)? onPairStarted;
 
   @override
   State<_PairConflictDialog> createState() => _PairConflictDialogState();
@@ -2068,15 +2086,23 @@ class _PairConflictDialogState extends State<_PairConflictDialog> {
 
   void _pairAgain(LanPeer peer) {
     final s = S.of(context);
+    if (!_lan.ready) {
+      showOUToast(context, s.lanConflictServiceNotReady);
+      return;
+    }
+    if (_lan.pairing != null || _lan.connecting.isNotEmpty) {
+      showOUToast(context, s.lanConflictPairingBusy);
+      return;
+    }
     final nearby = _lan.seen[peer.id];
     var started = false;
     if (nearby != null && nearby.address != null) {
-      _lan.pair(nearby);
-      started = true;
+      started = _lan.pair(nearby);
     } else if (peer.known.isNotEmpty) {
       started = _lan.pairAgain(peer);
     }
     if (started) {
+      widget.onPairStarted?.call(peer.id);
       if (mounted) Navigator.pop(context);
       return;
     }

@@ -304,7 +304,8 @@ void main() {
     final card = find.byKey(ValueKey('conflict-peer-${peer.id}'));
     expect(card, findsOneWidget);
 
-    // Fail the initial cleanup write and the first retry.
+    // Let the barrier write succeed, then fail the initial cleanup write and first retry.
+    store.skipRevokedFailures = 1;
     store.failRevokedWrites = 2;
     await tester.tap(find.descendant(of: card, matching: find.text('移除记录')));
     await tester.pumpAndSettle();
@@ -342,6 +343,195 @@ void main() {
     );
     expect(restartedBridge.commands.single['peers'], isEmpty);
     expect(restartedBridge.commands.single.containsKey('revoked'), isFalse);
+  });
+
+  testWidgets('#16 清理旧撤销记录失败后取消并直接关闭重启，不向对端发送解绑通知', (tester) async {
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(nativeChannel, (_) async => 'TestPC');
+    messenger.setMockMethodCallHandler(vaultChannel, (call) async => switch (call.method) {
+      'unlockVaultRead' => 'f' * 64,
+      'unlockVaultWrite' => true,
+      _ => null,
+    });
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(nativeChannel, null);
+      messenger.setMockMethodCallHandler(vaultChannel, null);
+      AppState.testLanBridge = null;
+    });
+
+    // Case A: barrier write succeeds, pair deletion succeeds, cleanup write fails -> cancel & restart.
+    final peerA = LanPeer('a' * 32, 'LegacyCleanup', 'windows', '6' * 64);
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final storeA = _FlakyPrefs({
+      'lan.pairs.v1': [jsonEncode(peerA.saved)],
+      'lan.revoked.v1': [
+        jsonEncode({
+          ...peerA.identity,
+          'blindRoom': '7' * 64,
+          'delivered': false,
+          'at': now,
+        }),
+      ],
+    });
+    final bridgeA = _FakeBridge();
+    AppState.testLanBridge = (_, _) async => bridgeA;
+    final stateA = AppState(appearance: ORAppearance());
+    await stateA.lan.start(
+      storeA,
+      LocalDevice(id: 'd' * 32, name: 'Me', platform: 'windows'),
+    );
+    installLanDialogs(stateA);
+    await tester.pumpWidget(wrap(stateA, const Locale('zh'), const SizedBox.shrink()));
+    await tester.pumpAndSettle();
+
+    final cardA = find.byKey(ValueKey('conflict-peer-${peerA.id}'));
+    storeA.skipRevokedFailures = 1;
+    storeA.failRevokedWrites = 1;
+    await tester.tap(find.descendant(of: cardA, matching: find.text('移除记录')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(ORButton, '移除记录').last);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('清理旧撤销记录失败'), findsOneWidget);
+
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(cardA, findsOneWidget);
+
+    // Do NOT tap inline Retry; close the dialog via bottom '稍后处理' and restart.
+    await tester.tap(find.text('稍后处理').last);
+    await tester.pumpAndSettle();
+    stateA.dispose();
+
+    final restartedBridgeA = _FakeBridge();
+    AppState.testLanBridge = (_, _) async => restartedBridgeA;
+    final restartedA = AppState(appearance: ORAppearance());
+    addTearDown(restartedA.dispose);
+    await restartedA.lan.start(
+      storeA,
+      LocalDevice(id: 'd' * 32, name: 'Me', platform: 'windows'),
+    );
+    expect(storeA.getStringList('lan.pairs.v1'), isEmpty);
+    expect(restartedA.lan.conflictedPairs, isEmpty);
+    expect(storeA.getStringList('lan.revoked.v1'), isEmpty);
+    expect(restartedBridgeA.commands.single.containsKey('revoked'), isFalse);
+
+    // Case B: barrier write itself fails -> conflict preserved safely, no remote revocation on restart.
+    final peerB = LanPeer('b' * 32, 'LegacyBarrier', 'windows', '4' * 64);
+    final storeB = _FlakyPrefs({
+      'lan.pairs.v1': [jsonEncode(peerB.saved)],
+      'lan.revoked.v1': [
+        jsonEncode({
+          ...peerB.identity,
+          'blindRoom': '3' * 64,
+          'delivered': false,
+          'at': now,
+        }),
+      ],
+    });
+    final bridgeB = _FakeBridge();
+    AppState.testLanBridge = (_, _) async => bridgeB;
+    final stateB = AppState(appearance: ORAppearance());
+    await stateB.lan.start(
+      storeB,
+      LocalDevice(id: 'd' * 32, name: 'Me', platform: 'windows'),
+    );
+    installLanDialogs(stateB);
+    await tester.pumpWidget(
+      KeyedSubtree(
+        key: UniqueKey(),
+        child: wrap(stateB, const Locale('zh'), const SizedBox.shrink()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final cardB = find.byKey(ValueKey('conflict-peer-${peerB.id}'));
+    storeB.skipRevokedFailures = 0;
+    storeB.failRevokedWrites = 1;
+    await tester.tap(find.descendant(of: cardB, matching: find.text('移除记录')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(ORButton, '移除记录').last);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('本机配对记录保存失败'), findsOneWidget);
+
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('稍后处理').last);
+    await tester.pumpAndSettle();
+    stateB.dispose();
+
+    final restartedBridgeB = _FakeBridge();
+    AppState.testLanBridge = (_, _) async => restartedBridgeB;
+    final restartedB = AppState(appearance: ORAppearance());
+    addTearDown(restartedB.dispose);
+    await restartedB.lan.start(
+      storeB,
+      LocalDevice(id: 'd' * 32, name: 'Me', platform: 'windows'),
+    );
+    expect(restartedB.lan.conflictedPairs.containsKey(peerB.id), isTrue);
+    expect(restartedBridgeB.commands.single.containsKey('revoked'), isFalse);
+  });
+
+  testWidgets('#16 局域网未就绪或已有配对进行中点击重新配对不关闭弹窗，配对失败后可重新打开冲突弹窗', (tester) async {
+    final peer = LanPeer('e' * 32, 'LegacyRetry', 'windows', '3' * 64)
+      ..remember('192.168.1.50:12345');
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final (bridge, state, _) = await createState(tester, initialPrefs: {
+      'lan.pairs.v1': [jsonEncode(peer.saved)],
+      'lan.revoked.v1': [jsonEncode({...peer.identity, 'at': now})],
+    });
+    addTearDown(state.dispose);
+    state.lan.origin = '';
+    installLanDialogs(state);
+    await tester.pumpWidget(wrap(state, const Locale('zh'), const SizedBox.shrink()));
+    await tester.pumpAndSettle();
+
+    final card = find.byKey(ValueKey('conflict-peer-${peer.id}'));
+    expect(card, findsOneWidget);
+
+    // 1. Not ready -> dialog stays open, toast shown, no probe/pair sent.
+    await tester.tap(find.descendant(of: card, matching: find.text('重新配对')));
+    await tester.pump();
+    expect(card, findsOneWidget);
+    expect(find.textContaining('局域网服务尚未就绪'), findsOneWidget);
+    expect(
+      bridge.commands.any((c) => c['kind'] == 'probe' || c['kind'] == 'pair'),
+      isFalse,
+    );
+
+    // Wait for toast timer to clear cleanly before next check.
+    await tester.pump(const Duration(seconds: 4));
+
+    // 2. Pairing busy -> dialog stays open, toast shown, no probe/pair sent.
+    state.lan.origin = 'http://127.0.0.1:4567';
+    state.lan.pairing = 'other';
+    await tester.tap(find.descendant(of: card, matching: find.text('重新配对')));
+    await tester.pump();
+    expect(card, findsOneWidget);
+    expect(find.textContaining('当前已有配对正在进行'), findsOneWidget);
+    expect(
+      bridge.commands.any((c) => c['kind'] == 'probe' || c['kind'] == 'pair'),
+      isFalse,
+    );
+
+    await tester.pump(const Duration(seconds: 4));
+
+    // 3. Ready & idle -> dialog closes, probe sent.
+    state.lan.pairing = null;
+    await tester.tap(find.descendant(of: card, matching: find.text('重新配对')));
+    await tester.pumpAndSettle();
+    expect(card, findsNothing);
+    expect(
+      bridge.commands.any(
+        (c) =>
+            c['kind'] == 'probe' && c['address'] == '192.168.1.50:12345',
+      ),
+      isTrue,
+    );
+
+    // 4. Pairing fails -> conflict dialog re-opens so the user does not lose the entry.
+    state.lan.receive({'kind': 'failed', 'reason': 'offline'});
+    await tester.pumpAndSettle();
+    expect(find.byKey(ValueKey('conflict-peer-${peer.id}')), findsOneWidget);
   });
 
   testWidgets('#16 冲突移除保存失败支持重试，且可对另一台设备直接发起重新配对', (tester) async {
@@ -564,6 +754,7 @@ class _FlakyPrefs implements SharedPreferences {
 
   final _data = <String, Object>{};
   bool failNextPairsWrite = false;
+  int skipRevokedFailures = 0;
   int failRevokedWrites = 0;
 
   @override
@@ -573,8 +764,12 @@ class _FlakyPrefs implements SharedPreferences {
       return false;
     }
     if (key == 'lan.revoked.v1' && failRevokedWrites > 0) {
-      failRevokedWrites--;
-      return false;
+      if (skipRevokedFailures > 0) {
+        skipRevokedFailures--;
+      } else {
+        failRevokedWrites--;
+        return false;
+      }
     }
     _data[key] = List<String>.from(value);
     return true;

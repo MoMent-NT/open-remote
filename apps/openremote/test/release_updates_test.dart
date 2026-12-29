@@ -2301,8 +2301,14 @@ void main() {
   test('#17 仓库更新源仅校验结构与预览版渠道约束，不依赖固定版本号或文案', () async {
     final bytes = await File('../../.github/update-feed.json').readAsBytes();
     final raw = jsonDecode(utf8.decode(bytes));
-    expect(raw, isA<List>());
-    final entries = (raw as List).cast<Map>();
+    expect(raw is List || raw is Map, isTrue);
+    final yankedTags = <String>{
+      if (raw is Map && raw['yanked'] is List)
+        ...(raw['yanked'] as List).whereType<String>(),
+    };
+    final rawList = raw is List ? raw : (raw as Map)['releases'];
+    expect(rawList, isA<List>());
+    final entries = (rawList as List).cast<Map>();
     expect(entries, isNotEmpty);
 
     final tagPattern = RegExp(
@@ -2310,28 +2316,38 @@ void main() {
     );
     Version parseTag(String tag) =>
         Version.parse(tag.replaceFirst(RegExp(r'^(?:MF|v)'), ''));
+    bool isTagPreview(String tag) {
+      final v = parseTag(tag);
+      return tag.startsWith('MF')
+          ? v.preRelease.any((part) => part.toString().toLowerCase() == 'preview')
+          : v.isPreRelease;
+    }
+    bool isPreviewEntry(Map e) =>
+        e['prerelease'] == true || isTagPreview(e['tag_name'] as String);
 
     // Group strictly by channel (MF vs v) and exclude drafts, yanked entries,
     // and entries lacking either external_only or a matching asset list.
     final byChannel = <String, List<Map>>{'MF': [], 'v': []};
     for (final e in entries) {
-      final tag = e['tag_name'];
-      expect(tag, isA<String>());
-      expect(tagPattern.hasMatch(tag as String), isTrue, reason: 'invalid tag: $tag');
+      final rawTag = e['tag_name'];
+      if (e['draft'] == true ||
+          e['yanked'] == true ||
+          (rawTag is String && yankedTags.contains(rawTag))) {
+        continue;
+      }
+      expect(rawTag, isA<String>());
+      final tag = rawTag as String;
+      expect(tagPattern.hasMatch(tag), isTrue, reason: 'invalid tag: $tag');
       expect(e['prerelease'], isA<bool>());
-      expect(e['draft'], isA<bool>());
-      expect(e['external_only'], isA<bool>());
-      final v = parseTag(tag);
-      final hasPreviewId =
-          v.preRelease.any((part) => part.toString().toLowerCase() == 'preview');
-      if (hasPreviewId) {
+      expect(e['draft'] == null || e['draft'] is bool, isTrue);
+      expect(e['external_only'] == null || e['external_only'] is bool, isTrue);
+      if (isTagPreview(tag)) {
         expect(
           e['prerelease'],
           isTrue,
-          reason: '$tag contains preview identifier so prerelease must be true',
+          reason: '$tag is a preview/prerelease tag so prerelease must be true',
         );
       }
-      if (e['draft'] == true || e['yanked'] == true) continue;
       final isExternal = e['external_only'] == true;
       final assets = e['assets'];
       final hasMacAsset = assets is List &&
@@ -2347,14 +2363,14 @@ void main() {
       if (channelEntries.isEmpty) continue;
       final stables = [
         for (final e in channelEntries)
-          if (e['prerelease'] != true) e,
+          if (!isPreviewEntry(e)) e,
       ]..sort(
           (a, b) => parseTag(a['tag_name'] as String)
               .compareTo(parseTag(b['tag_name'] as String)),
         );
       final previews = [
         for (final e in channelEntries)
-          if (e['prerelease'] == true) e,
+          if (isPreviewEntry(e)) e,
       ]..sort(
           (a, b) => parseTag(a['tag_name'] as String)
               .compareTo(parseTag(b['tag_name'] as String)),

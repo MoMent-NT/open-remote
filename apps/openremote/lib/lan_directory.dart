@@ -1131,8 +1131,10 @@ class LanDirectory with WidgetsBindingObserver {
     }
   }
 
-  void pair(LanPeer p) {
-    if (_closed || !ready || pairing != null || p.address == null) return;
+  bool pair(LanPeer p) {
+    if (_closed || !ready || pairing != null || p.address == null) {
+      return false;
+    }
     pairing = p.id;
     _bridge?.send({
       'kind': 'pair',
@@ -1142,6 +1144,7 @@ class LanDirectory with WidgetsBindingObserver {
       'routed': _manual.contains(p.address),
     });
     changed();
+    return true;
   }
 
   /// 开关跨网连接。关掉时只停连接，持久化里的信令地址保持不变。
@@ -1376,36 +1379,102 @@ class LanDirectory with WidgetsBindingObserver {
         });
       }
       _applyForgetMemory(id, remote: false);
-    } else if (conflictedPairs.remove(id) != null) {
+    } else if (conflictedPairs.containsKey(id)) {
+      final conflicted = conflictedPairs[id]!;
+      final existingRevoked = _revoked[id];
+      if (!notifyPeer) {
+        final prevPendingRevoke = pendingRevokeSave[id];
+        final barrier = existingRevoked != null
+            ? existingRevoked.copyWith(
+                seq: ++_opSeq,
+                localSaved: false,
+                delivered: true,
+                room: '',
+              )
+            : _RevokedPeer(
+                id: conflicted.id,
+                pin: conflicted.pin,
+                platform: conflicted.platform,
+                room: '',
+                at: DateTime.now(),
+                seq: ++_opSeq,
+                localSaved: false,
+                delivered: true,
+              );
+        _revoked[id] = barrier;
+        final barrierSaved = await _saveRevoked();
+        if (paired.containsKey(id) || _revoked[id] != barrier) {
+          return const UnpairResult(localSaved: false, revokeSaved: true);
+        }
+        if (!barrierSaved) {
+          if (existingRevoked != null) {
+            _revoked[id] = existingRevoked;
+          } else {
+            _revoked.remove(id);
+          }
+          if (prevPendingRevoke != null) {
+            pendingRevokeSave[id] = prevPendingRevoke;
+          } else {
+            pendingRevokeSave.remove(id);
+          }
+          if (!_closed) changed();
+          return const UnpairResult(localSaved: false, revokeSaved: false);
+        }
+        conflictedPairs.remove(id);
+        if (recent.any((r) => r.id == id)) {
+          recent.removeWhere((r) => r.id == id);
+          unawaited(_saveRecent());
+        }
+        return _persistUnpair(id, conflicted);
+      }
+      conflictedPairs.remove(id);
       if (recent.any((r) => r.id == id)) {
         recent.removeWhere((r) => r.id == id);
         unawaited(_saveRecent());
       }
-      final existingRevoked = _revoked[id];
       if (existingRevoked != null) {
         _revoked[id] = existingRevoked.copyWith(
           seq: ++_opSeq,
           localSaved: false,
-          delivered: notifyPeer ? null : true,
-          room: notifyPeer ? null : '',
         );
       } else if (p != null) {
         _revoked[id] = _RevokedPeer(
           id: p.id,
           pin: p.pin,
           platform: p.platform,
-          room: notifyPeer ? (p._blindRoom ?? '') : '',
+          room: p._blindRoom ?? '',
           at: DateTime.now(),
           seq: ++_opSeq,
           localSaved: false,
-          delivered: !notifyPeer,
+          delivered: false,
         );
       }
     } else if (!notifyPeer) {
       final existingRevoked = _revoked[id];
       if (existingRevoked != null &&
           (!existingRevoked.delivered || existingRevoked.room.isNotEmpty)) {
-        _revoked[id] = existingRevoked.copyWith(delivered: true, room: '');
+        final prevPendingRevoke = pendingRevokeSave[id];
+        final barrier = existingRevoked.copyWith(
+          seq: ++_opSeq,
+          localSaved: false,
+          delivered: true,
+          room: '',
+        );
+        _revoked[id] = barrier;
+        final barrierSaved = await _saveRevoked();
+        if (paired.containsKey(id) || _revoked[id] != barrier) {
+          return const UnpairResult(localSaved: false, revokeSaved: true);
+        }
+        if (!barrierSaved) {
+          _revoked[id] = existingRevoked;
+          if (prevPendingRevoke != null) {
+            pendingRevokeSave[id] = prevPendingRevoke;
+          } else {
+            pendingRevokeSave.remove(id);
+          }
+          if (!_closed) changed();
+          return const UnpairResult(localSaved: false, revokeSaved: false);
+        }
       }
     }
     return _persistUnpair(id, p);
@@ -1512,7 +1581,16 @@ class LanDirectory with WidgetsBindingObserver {
 
   /// Asks an unpaired computer again. Both sides still compare the numbers.
   /// A public address needs a new code from the host.
-  bool pairAgain(LanPeer p) => addAddresses(p.known, expected: p);
+  bool pairAgain(LanPeer p) {
+    if (_closed ||
+        !ready ||
+        !_foreground ||
+        pairing != null ||
+        connecting.isNotEmpty) {
+      return false;
+    }
+    return addAddresses(p.known, expected: p);
+  }
 
   bool retryAddress() {
     final failure = addressFailure;
