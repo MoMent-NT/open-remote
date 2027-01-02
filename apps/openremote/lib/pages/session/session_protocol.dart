@@ -225,8 +225,7 @@ void restoreDisplaysIfReady(
   if (displays != null &&
       ready &&
       displayRestoreTriggerKinds.contains(e['kind'])) {
-    displays.restoreScale();
-    displays.restoreMode();
+    displays.restoreSaved();
   }
 }
 

@@ -34,8 +34,8 @@ import (
 
 	"github.com/pepedd864/open-remote/internal/blindsignal"
 	"github.com/pepedd864/open-remote/internal/devicetools"
+	"github.com/pepedd864/open-remote/internal/rtc"
 	"github.com/pepedd864/open-remote/internal/signal/proto"
-	"github.com/wlynxg/anet"
 )
 
 const MobileOrigin = "openremote://local-network-v1"
@@ -126,6 +126,7 @@ type revokedPeer struct {
 	active    bool               // whether blindRevoke goroutine is currently attached for current blind session
 }
 type node struct {
+	loginOnly  bool // Listener policy is immutable, even during pairing.
 	replies    map[string]chan json.RawMessage
 	ctx        context.Context
 	self       Device
@@ -251,12 +252,12 @@ func onLink(ip net.IP) bool {
 	if ip.To4() == nil || !(ip.IsPrivate() || ip.IsLinkLocalUnicast()) {
 		return false
 	}
-	ifaces, _ := anet.Interfaces()
+	ifaces, _ := rtc.SystemInterfaces()
 	for _, i := range ifaces {
 		if i.Flags&net.FlagUp == 0 || i.Flags&(net.FlagLoopback|net.FlagPointToPoint) != 0 {
 			continue
 		}
-		addrs, _ := anet.InterfaceAddrsByInterface(&i)
+		addrs, _ := i.Addrs()
 		for _, a := range addrs {
 			if nw, ok := a.(*net.IPNet); ok && nw.Contains(ip) && !nw.IP.Equal(ip) {
 				return true
@@ -278,7 +279,7 @@ func routable(ip net.IP) bool {
 // must survive a restart. Derive the port from the installation key.
 func listenLAN(pin string) (net.Listener, error) {
 	if key, err := hex.DecodeString(pin); err == nil && len(key) >= 2 {
-		port := 40000 + int(binary.BigEndian.Uint16(key))%9000
+		port := lanPort(key)
 		if l, err := net.Listen("tcp4", fmt.Sprintf("0.0.0.0:%d", port)); err == nil {
 			return l, nil
 		}
@@ -716,6 +717,9 @@ func (n *node) serve(c net.Conn) error {
 		self := n.self
 		if !local && !trusted {
 			self.Name = "OpenRemote"
+		}
+		if n.loginOnly && !loginRequest(h, trusted, n.open()) {
+			return errDenied
 		}
 		switch h.Kind {
 		case "unpair":

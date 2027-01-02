@@ -21,6 +21,7 @@ import 'lan_identity.dart';
 import 'mock.dart';
 import 'network_path.dart';
 import 'qr_pairing_code.dart';
+import 'strings.dart';
 
 typedef LanJson = Map<String, dynamic>;
 
@@ -198,10 +199,14 @@ List<String> lanPublicAddresses(List<(String, String)> adapters) {
 class LanDirectory with WidgetsBindingObserver {
   LanDirectory(
     this.changed, {
+    this.deferPairingAuthorization = false,
     this.startBridge = FilesProcess.start,
     this.networkPath = watchNetworkPath,
     this.dnsReady = watchDnsReady,
   });
+
+  /// Background automation must not bring up a macOS system dialog.
+  final bool deferPairingAuthorization;
   final VoidCallback changed;
   final Future<FilesProcess> Function(String, String) startBridge;
   final Stream<bool> Function() networkPath;
@@ -215,21 +220,32 @@ class LanDirectory with WidgetsBindingObserver {
   String? _localPin, _activeServicePin;
   bool get usingPairingService => _activeServicePin != null && ready;
 
-  Future<bool> setPairingService(bool enable, String prompt) async {
-    if (changingPairingService || _closed || !Platform.isMacOS) return false;
-    if (enable && (!ready || paired.isEmpty)) return false;
-    final pin = enable ? _localPin : _identity.servicePin;
-    if (pin == null) return false;
+  Future<bool> _enroll({required bool automatic}) async {
+    if (_closed || !serviceSupported || changingPairingService ||
+        pairingServiceEnabled || paired.isEmpty ||
+        (automatic && deferPairingAuthorization && !active)) {
+      return false;
+    }
+    if (active && (!ready || _localPin == null)) return false;
     changingPairingService = true;
     changed();
     try {
-      if (!await _identity.setService(enable, pin, prompt)) return false;
-      pairingServiceEnabled = enable;
-      if (!active && !_closed) await _launch();
-      return true;
+      pairingServiceEnabled = await _identity.enroll(
+        S.ofSystem.macPairingAdmin,
+        pin: _localPin,
+        automatic: automatic,
+      );
+      return pairingServiceEnabled;
     } finally {
       changingPairingService = false;
       if (!_closed) changed();
+    }
+  }
+
+  Future<void> retryPairingAuthorization() async {
+    if (_closed || _starting || changingPairingService) return;
+    if (await _enroll(automatic: false) && !_closed && !active) {
+      await _launch();
     }
   }
 
@@ -397,13 +413,6 @@ class LanDirectory with WidgetsBindingObserver {
     _device = d;
     _identity = LanIdentity(prefs, d.id, macOS: Platform.isMacOS);
     pairingServiceEnabled = _identity.servicePin != null;
-    if (Platform.isMacOS) {
-      unawaited(_identity.serviceSupported().then((supported) {
-        if (_closed) return;
-        serviceSupported = supported;
-        changed();
-      }));
-    }
     visible = ORRemote.supported && (prefs.getBool(_share) ?? true);
     allowPublic = ORRemote.supported && (prefs.getBool(_publicStore) ?? false);
     final savedOrigin = prefs.get(_blindStore);
@@ -548,11 +557,38 @@ class LanDirectory with WidgetsBindingObserver {
     await _launch();
   }
 
-  Future<void> _launch() async {
-    if (_closed || _starting || active) return;
+  Future<void> _launch({bool interactive = false}) async {
+    if (_closed || _starting || changingPairingService || active) return;
     _starting = true;
     _retry?.cancel();
     try {
+      if (Platform.isMacOS && !pairingServiceEnabled && !serviceSupported) {
+        if (paired.isNotEmpty) {
+          serviceSupported = await _identity.serviceSupported().timeout(
+            const Duration(seconds: 2),
+            onTimeout: () => false,
+          );
+          if (_closed) return;
+        } else {
+          // Warm support detection without blocking an unpaired first launch if
+          // the native channel is unavailable (e.g. headless widget tests).
+          unawaited(
+            _identity.serviceSupported().then((supported) {
+              if (_closed || !supported || serviceSupported) return;
+              serviceSupported = true;
+              changed();
+            }),
+          );
+        }
+      }
+      // Resolve a pre-existing pairing before the LAN helper asks for a
+      // seed. A declined dialog is never retried automatically. An explicit
+      // search can still use the original keychain for this session.
+      if ((serviceSupported || (Platform.isMacOS && deferPairingAuthorization)) &&
+          !pairingServiceEnabled && paired.isNotEmpty && !interactive) {
+        if (!await _enroll(automatic: true)) throw const LanIdentityUnavailable();
+        if (_closed) return;
+      }
       // Keep the unavailable state stable during a retry, until we actually
       // have the certificate from the user's selected service.
       final pin = _identity.servicePin;
@@ -1038,7 +1074,7 @@ class LanDirectory with WidgetsBindingObserver {
         addressFailure = null;
         _dropInvite();
         _authorizePair(d);
-        unawaited(_save());
+        unawaited(_savePairAndEnroll(d));
         _probe();
       case 'unpaired':
         if (id == null) return;
@@ -1699,6 +1735,22 @@ class LanDirectory with WidgetsBindingObserver {
     _bridge?.send({'kind': 'auto', 'id': peer.id, 'allow': !_requireApproval});
   }
 
+  Future<void> _savePairAndEnroll(LanPeer peer) async {
+    if (await _save() && !_closed && paired[peer.id] == peer && ready && _localPin != null) {
+      if (Platform.isMacOS && !pairingServiceEnabled && !serviceSupported) {
+        serviceSupported = await _identity.serviceSupported().timeout(
+          const Duration(seconds: 2),
+          onTimeout: () => false,
+        );
+        if (_closed || paired[peer.id] != peer || !ready || _localPin == null) {
+          return;
+        }
+      }
+      // Keep the running helper and any active session until the next launch.
+      await _enroll(automatic: true);
+    }
+  }
+
   Future<bool> _save() async {
     final snapshot = Map.of(paired);
     try {
@@ -1847,7 +1899,7 @@ class LanDirectory with WidgetsBindingObserver {
     changed();
   }
 
-  void refresh({bool blind = true}) {
+  void refresh({bool blind = true, bool fromPairingPage = false}) {
     if (_closed || !_foreground) return;
     if (blind && ready && blindEnabled) {
       _bridge?.send(const {'kind': 'blind-refresh'});
@@ -1856,7 +1908,11 @@ class LanDirectory with WidgetsBindingObserver {
     if (active) {
       unawaited(_discover());
     } else {
-      unawaited(_launch());
+      // Only the pairing page explains that searching again may open the
+      // Keychain. A device-list refresh must respect a canceled authorization.
+      final needsKeychain = Platform.isMacOS && identityUnavailable && !pairingServiceEnabled;
+      if (needsKeychain && !fromPairingPage) return;
+      unawaited(_launch(interactive: needsKeychain));
     }
   }
 
