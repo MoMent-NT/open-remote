@@ -46,6 +46,21 @@ extension _SessionStage on _PhoneSessionPageState {
     );
   }
 
+  LocalControllerDisplay _controllerDisplay(BuildContext context) {
+    final targetContext = _stageContext ?? context;
+    final viewportInset = sessionObstructionInsets(
+      padding: MediaQuery.paddingOf(targetContext),
+      viewPadding: MediaQuery.viewPaddingOf(targetContext),
+      landscape: _landscapeNow,
+      avoidObstructions: _m.avoidObstructions,
+      physicalCutout: _iosPhysicalCutout,
+    );
+    return detectControllerDisplay(
+      targetContext,
+      obstructionInsets: viewportInset,
+    );
+  }
+
   Widget _body(BuildContext context, bool landscape) {
     final s = S.of(context);
     final size = MediaQuery.sizeOf(context);
@@ -93,6 +108,7 @@ extension _SessionStage on _PhoneSessionPageState {
       top: effectiveTopSafe + ORSpace.xs,
     );
     final controlsEnabled = _controlAllowed;
+    final portraitDockHeight = !landscape ? ORSessionDock.barHeight + pad.bottom : 0.0;
 
     final showAllItem = ORDockItem(
       icon: AppIcons.gridView,
@@ -158,8 +174,10 @@ extension _SessionStage on _PhoneSessionPageState {
     final dockItems = landscape
         ? [opsItem, keyboardItem, showDesktopItem, showAllItem, hideItem]
         : [showAllItem, showDesktopItem, keyboardItem, opsItem, hideItem];
+    // Match the dock corners and panel to the current window, even when
+    // the physical display is a tablet and its app is in split screen.
+    final tabletRail = size.shortestSide >= 600;
     // Use the full landscape height when typing so square cells keep their size.
-    final tabletRail = !_lockPortraitOnExit && size.width >= 600;
     final dockHeight = (size.shortestSide - dockTop).clamp(
       tabletRail ? 56.0 * dockItems.length : 220.0,
       tabletRail ? 68.0 * dockItems.length : double.infinity,
@@ -169,7 +187,7 @@ extension _SessionStage on _PhoneSessionPageState {
     final visible = pending || _toolbarVisible;
     final sideRight = dockRight + (visible ? dockWidth : 0.0);
     // The dock floats on tablets, so the panel floats beside it.
-    final panelGap = size.shortestSide >= 600 ? ORSpace.md : 0.0;
+    final panelGap = tabletRail ? ORSpace.md : 0.0;
     final items = pending
         ? [for (final item in dockItems) ORDockItem(icon: item.icon, label: item.label)]
         : dockItems;
@@ -206,13 +224,13 @@ extension _SessionStage on _PhoneSessionPageState {
                   effectiveLeftSafe,
                   effectiveTopSafe,
                   effectiveRightSafe,
-                  0,
+                  portraitDockHeight,
                 ),
           handleInset: EdgeInsets.fromLTRB(
             effectiveLeftSafe,
             effectiveTopSafe,
             dockRight,
-            0,
+            pad.bottom,
           ),
           toolbarVisible: visible,
         ),
@@ -238,21 +256,7 @@ extension _SessionStage on _PhoneSessionPageState {
     final devices = _peripherals.value;
     return Stack(
       children: [
-        Positioned.fill(
-          child: landscape
-              ? stage
-              : Column(
-                  children: [
-                    Expanded(child: stage),
-                    ColoredBox(
-                      color: Colors.black,
-                      child: ClipRect(
-                        child: sliding(sessionDock, const Offset(0, 1.1)),
-                      ),
-                    ),
-                  ],
-                ),
-        ),
+        Positioned.fill(child: stage),
         if (_mouseLockHintTimer?.isActive == true && !_inPip)
           Positioned(
             // Keep the adjacent panel and dock animations mounted on expiry.
@@ -325,8 +329,9 @@ extension _SessionStage on _PhoneSessionPageState {
             ),
           ),
         if (_useSidePanel) ...[
+          // The dock sits above this barrier. Cover its empty margins and
+          // the cutout gap so a tap there only dismisses the panel.
           Positioned.fill(
-            right: sideRight,
             child: IgnorePointer(
               ignoring: !_sidePanel,
               child: GestureDetector(
@@ -386,6 +391,15 @@ extension _SessionStage on _PhoneSessionPageState {
                 const Offset(1.1, 0),
               ),
             ),
+          )
+        else if (!landscape && !_inPip)
+          Positioned(
+            left: 0,
+            right: 0,
+            bottom: 0,
+            child: ClipRect(
+              child: sliding(sessionDock, const Offset(0, 1.1)),
+            ),
           ),
         // Isolate IME inset rebuilds to the lightweight shortcut bar so the
         // video stage, underlay SurfaceView, and dock never relayout per frame.
@@ -404,7 +418,12 @@ extension _SessionStage on _PhoneSessionPageState {
                   padding: EdgeInsets.only(
                     left: overlayInset.left,
                     right: overlayInset.right,
-                    bottom: keyboardInset,
+                    bottom: landscape
+                        ? keyboardInset
+                        : math.max(
+                            keyboardInset,
+                            !_inPip && visible ? portraitDockHeight : 0.0,
+                          ),
                   ),
                   child: _ShortcutKeys(
                     remoteIsMac: _remoteIsMac,
@@ -467,11 +486,15 @@ extension _SessionStage on _PhoneSessionPageState {
           stage.width,
         );
         final handleTop = handleInset.top.clamp(0.0, stage.height);
+        final handleBottom = (stage.height - handleInset.bottom).clamp(
+          handleTop,
+          stage.height,
+        );
         _vkFullArea = Rect.fromLTRB(
           handleLeft,
           handleTop,
           handleRight,
-          stage.height,
+          handleBottom,
         );
         final keysLeft = keysInset.left.clamp(0.0, stage.width);
         final keysRight = (stage.width - keysInset.right).clamp(
@@ -718,24 +741,20 @@ extension _SessionStage on _PhoneSessionPageState {
               ),
               if (_live)
                 Positioned.fill(
-                  left: leftOverlay,
-                  top: topOverlay,
-                  right: rightOverlay,
                   child: _phase == RemotePhase.switching && !_connectionCovered &&
                           (_switchingToControl || !_firstConnection)
-                      ? (_switchingToControl
-                            ? ReconnectOverlay(
-                                key: const ValueKey(
-                                  'switching-to-control-overlay',
-                                ),
-                                label: _switchingWaitingApproval && _remote?.expectsAssistPrompt == true
-                                    ? s.waitingControlApproval(
-                                        widget.deviceName,
-                                      )
-                                    : s.switchingToControl,
-                                delay: Duration.zero,
-                              )
-                            : const ReconnectOverlay())
+                      ? Padding(
+                          padding: overlayInset,
+                          child: _switchingToControl
+                              ? ReconnectOverlay(
+                                  key: const ValueKey('switching-to-control-overlay'),
+                                  label: _switchingWaitingApproval && _remote?.expectsAssistPrompt == true
+                                      ? s.waitingControlApproval(widget.deviceName)
+                                      : s.switchingToControl,
+                                  delay: Duration.zero,
+                                )
+                              : const ReconnectOverlay(),
+                        )
                       : AnimatedSwitcher(
                         duration: const Duration(milliseconds: 360),
                         layoutBuilder: (current, previous) => Stack(
@@ -751,6 +770,7 @@ extension _SessionStage on _PhoneSessionPageState {
                                       ? _phase
                                       : 'connecting',
                                 ),
+                                contentInset: overlayInset,
                                 deviceName: widget.deviceName,
                                 phase: _phase == RemotePhase.waiting && _remote?.expectsAssistPrompt != true
                                     ? RemotePhase.connecting
@@ -823,7 +843,7 @@ extension _SessionStage on _PhoneSessionPageState {
                 ),
               ),
               if (_remoteWindows.activeMobileStream case final activeWin?)
-                if (!_inPip)
+                if (_sessionReady && !_inPip)
                   Positioned(
                     top: topOverlay + ORSpace.sm,
                     left: leftOverlay + ORSpace.md,
@@ -898,10 +918,12 @@ extension _SessionStage on _PhoneSessionPageState {
                     ),
                   ),
               if (_remoteWindows.activeMobileStream case final activeWin?)
-                if (!_inPip && (activeWin.isSecureDesktop || activeWin.minimized))
+                if (_sessionReady && !_inPip &&
+                    (activeWin.isSecureDesktop || activeWin.minimized))
                   Positioned.fill(
-                    child: ColoredBox(
+                    child: Container(
                       color: const Color(0xCC121318),
+                      padding: overlayInset,
                       child: Center(
                         child: Padding(
                           padding: const EdgeInsets.all(ORSpace.lg),
@@ -1296,17 +1318,14 @@ extension _SessionStage on _PhoneSessionPageState {
           Positioned.fromRect(
             rect: screen,
             child: IgnorePointer(
-              child: ColoredBox(
-                color: Colors.black.withValues(alpha: 0.12),
-                child: Align(
-                  alignment: Alignment.topLeft,
-                  child: Padding(
-                    padding: const EdgeInsets.all(8),
-                    child: Icon(
-                      AppIcons.shield,
-                      color: Colors.white.withValues(alpha: 0.55),
-                      size: 18,
-                    ),
+              child: Align(
+                alignment: Alignment.topLeft,
+                child: Padding(
+                  padding: const EdgeInsets.all(8),
+                  child: Icon(
+                    AppIcons.shield,
+                    color: Colors.white.withValues(alpha: 0.55),
+                    size: 18,
                   ),
                 ),
               ),

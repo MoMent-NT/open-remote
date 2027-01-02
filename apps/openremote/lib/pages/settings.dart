@@ -537,6 +537,7 @@ class _GeneralGroup extends StatelessWidget {
               icon: Icons.alt_route_rounded,
               plainIcon: true,
               title: s.preferRelay,
+              subtitle: s.preferRelayHint,
               onTap: () => g.preferRelay = !g.preferRelay,
               trailing: ORSwitch(
                 value: g.preferRelay,
@@ -546,6 +547,7 @@ class _GeneralGroup extends StatelessWidget {
           else
             SwitchListTile.adaptive(
               title: Text(s.preferRelay, style: t.body.copyWith(fontSize: 15)),
+              subtitle: Text(s.preferRelayHint, style: t.caption),
               secondary: Icon(Icons.alt_route_rounded, size: 20, color: c.textPrimary),
               contentPadding: const EdgeInsets.symmetric(horizontal: 14),
               activeThumbColor: c.onAccent,

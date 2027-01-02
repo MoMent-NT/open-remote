@@ -666,6 +666,7 @@ class SessionSharedState {
     this.pointerLockShortcut = '⌃⌥↩',
     this.preferredBitrate,
     this.preferredStreamLimit,
+    this.streamFpsLimit,
     this.smooth = true,
     this.softwareDecode = false,
     this.remoteWindowsAvailable = false,
@@ -735,6 +736,7 @@ class SessionSharedState {
   final String pointerLockShortcut;
   final int? preferredBitrate;
   final Size? preferredStreamLimit;
+  final int? streamFpsLimit;
   final bool smooth;
   final bool softwareDecode;
   final bool remoteWindowsAvailable;
@@ -803,6 +805,8 @@ class SessionSharedState {
     bool clearPreferredBitrate = false,
     Size? preferredStreamLimit,
     bool clearPreferredStreamLimit = false,
+    int? streamFpsLimit,
+    bool clearStreamFpsLimit = false,
     bool? smooth,
     bool? softwareDecode,
     bool? remoteWindowsAvailable,
@@ -860,6 +864,7 @@ class SessionSharedState {
     preferredStreamLimit: clearPreferredStreamLimit
         ? null
         : (preferredStreamLimit ?? this.preferredStreamLimit),
+    streamFpsLimit: clearStreamFpsLimit ? null : (streamFpsLimit ?? this.streamFpsLimit),
     smooth: smooth ?? this.smooth,
     softwareDecode: softwareDecode ?? this.softwareDecode,
     remoteWindowsAvailable: remoteWindowsAvailable ?? this.remoteWindowsAvailable,
@@ -918,6 +923,7 @@ class SessionSharedState {
     'preferredBitrate': ?preferredBitrate,
     if (preferredStreamLimit != null) 'preferredStreamLimitW': preferredStreamLimit!.width,
     if (preferredStreamLimit != null) 'preferredStreamLimitH': preferredStreamLimit!.height,
+    'streamFpsLimit': ?streamFpsLimit,
     'smooth': smooth,
     'softwareDecode': softwareDecode,
     'remoteWindowsAvailable': remoteWindowsAvailable,
@@ -1006,6 +1012,7 @@ class SessionSharedState {
       preferredBitrate: (raw['preferredBitrate'] as num?)?.toInt(),
       preferredStreamLimit:
           limW != null && limH != null && limW > 0 && limH > 0 ? Size(limW, limH) : null,
+      streamFpsLimit: readStreamFpsLimit(raw['streamFpsLimit']),
       smooth: raw['smooth'] != false,
       softwareDecode: raw['softwareDecode'] == true,
       remoteWindowsAvailable: raw['remoteWindowsAvailable'] == true,
@@ -1066,6 +1073,7 @@ class SessionSharedState {
       other.pointerLockShortcut == pointerLockShortcut &&
       other.preferredBitrate == preferredBitrate &&
       other.preferredStreamLimit == preferredStreamLimit &&
+      other.streamFpsLimit == streamFpsLimit &&
       other.smooth == smooth &&
       other.softwareDecode == softwareDecode &&
       other.remoteWindowsAvailable == remoteWindowsAvailable &&
@@ -1135,6 +1143,7 @@ class SessionSharedState {
     pointerLockShortcut,
     preferredBitrate,
     preferredStreamLimit,
+    streamFpsLimit,
     smooth,
     softwareDecode,
     remoteWindowsAvailable,
@@ -1383,6 +1392,11 @@ class SessionCommand {
 
   factory SessionCommand.setBitrate(int? bps) =>
       SessionCommand('cmd.quality.bitrate', {'bps': bps});
+
+  factory SessionCommand.setStreamFpsLimit(int? fps) => SessionCommand(
+    'cmd.quality.streamFpsLimit',
+    fps == null ? {'auto': true} : {'fps': fps},
+  );
 
   factory SessionCommand.setStreamLimit(Size? limit) => SessionCommand(
     'cmd.quality.streamLimit',

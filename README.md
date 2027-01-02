@@ -32,7 +32,7 @@
 OpenRemote is an open-source remote desktop, currently providing Windows and Android builds. It supports account-free LAN pairing as well as built-in cross-network pairing and one-time remote assistance (direct P2P via serverless signaling, no TURN relay); host your own server if you need a relay or account management.
 
 > [!NOTE]
-> This repository is a modified fork of [pepedd864/open-remote](https://github.com/pepedd864/open-remote) (`Copyright (c) 2026 pepedd864`, GPL-3.0-only; see [NOTICE](NOTICE)). Last modified: `2026-12-30`. Current release: **`MF0.1.4-B`**.
+> This repository is a modified fork of [pepedd864/open-remote](https://github.com/pepedd864/open-remote) (`Copyright (c) 2026 pepedd864`, GPL-3.0-only; see [NOTICE](NOTICE)), synced with upstream **`v0.5.1`** features and fixes. Last modified: `2027-01-02`. Current version: **`MF0.1.4-B`**.
 > Key additions include account-free cross-network pairing (8-digit long-term bind codes, binding card, and mutual unpair sync), remote assistance (9-digit one-time temporary share codes with permission controls defaulting to clipboard and audio), reorganized desktop and mobile cross-network UI, and update/issue links pointing to this repository.
 > OpenRemote is under active development and has not reached 1.0. Keep both devices on the same version where possible. The interface is available in English and Simplified Chinese.
 
@@ -65,10 +65,11 @@ OpenRemote is an open-source remote desktop, currently providing Windows and And
 **Picture, colour and high refresh**
 
 - Native screen capture and hardware codecs negotiating H.264, H.265 and AV1, with True Colour 4:4:4, HDR10, experimental 5K–8K (H.265 SDR) and an end-to-end **Codec & Display Capabilities** self-check.
-- Native mobile rendering with high-refresh-rate display support.
-- Adaptive bitrate and packet-loss recovery on weak networks, keeping the last frame on screen while reconnecting.
+- Native mobile rendering with high-refresh-rate display support and independent stream frame-rate caps (Auto or 15–240 FPS) on desktop and mobile.
+- Adaptive bitrate and packet-loss recovery on weak networks, with negotiated multi-packet RS FEC and click repair/deduplication under heavy packet loss, keeping the last frame on screen while reconnecting.
 - Multiple monitors, separate windows for individual remote apps, virtual displays for headless hosts (with GPU selection on multi-GPU Windows) and 1:1 actual-size viewing.
 - System audio (with decoupled auto-recovery on macOS), clipboard sync and remote microphone.
+- Android video decoding supports automatic fallback from hardware to software decoding (plus manual toggle), and queries Android network services for interface addresses on restricted devices.
 
 **Input and peripherals**
 
@@ -78,9 +79,10 @@ OpenRemote is an open-source remote desktop, currently providing Windows and And
 
 **Beyond the desktop**
 
-- Peer-to-peer file transfer and persistent remote terminal sessions that keep running after you disconnect.
+- Peer-to-peer file transfer and persistent remote terminal sessions that keep running after you disconnect (connecting on demand with compatible servers to reduce idle connections).
 - Port mapping and wireless second display mode to turn another device into an extra screen.
 - Remote assistance (device ID with temporary code or fixed password) and desktop automation via `open-remote ctl`.
+- Windows supports background launch at login and backup recovery for corrupted preference files.
 
 **Security and control**
 
@@ -159,7 +161,7 @@ Available features depend on both platforms and hardware. See [Platform support]
 | Platform | OS version | Architecture | Viewer | Host | Package |
 | --- | --- | --- | :---: | :---: | --- |
 | Windows | Windows 10 / 11 (64-bit) | `x64` (`x86_64`) | ✅ | ✅ | Portable `.zip` |
-| Android | Android 7.0 (API 24) or later | `arm64-v8a` | ✅ | — | `.apk` (debug-signed) |
+| Android | Android 7.0 (API 24) or later | `arm64-v8a` | ✅ | — | `.apk` (release build, V2/V3 signed) |
 
 - **OS feature thresholds**: HDR10 requires hardware and OS support on both sides (Windows 10+ / Android 14+).
 - **Controller and multi-touch scope**: game controllers and native 10-finger multi-touch currently target Windows hosts (from mobile controllers, plus Windows touchscreens for multi-touch).
